@@ -162,7 +162,7 @@ The FastAPI backend validates the target columns against the dataset's actual sc
 
 ### 1. Clone the Repository
 ```powershell
-git clone https://github.com/<YOUR_USERNAME>/multi-agent-bi-system.git
+git clone https://github.com/atharvkavitake/multi-agent-bi-system.git
 cd "MULTI-AGENT AI BUSINESS ANALYST & AUTOMATED BUSINESS INTELLIGENCE SYSTEM"
 ```
 
