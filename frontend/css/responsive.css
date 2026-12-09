@@ -219,3 +219,180 @@
         max-height: 350px;
     }
 }
+
+/* ==========================================
+   MOBILE RESPONSIVENESS FIX
+   Multi-Agent AI Business Analyst
+   ========================================== */
+
+@media (max-width: 576px) {
+
+    html,
+    body,
+    .app-container,
+    .app-main {
+        width: 100%;
+        max-width: 100%;
+        min-width: 0;
+        overflow-x: clip;
+    }
+
+    /* Header */
+    .app-header {
+        height: auto;
+        min-height: 64px;
+        padding: 12px;
+        gap: 10px;
+        flex-wrap: wrap;
+    }
+
+    .app-header > .d-flex {
+        width: 100%;
+        min-width: 0;
+        gap: 8px !important;
+    }
+
+    .page-title-box {
+        flex: 1;
+        min-width: 0;
+    }
+
+    .page-title {
+        font-size: 1rem;
+        white-space: normal;
+        line-height: 1.3;
+    }
+
+    .header-actions {
+        width: 100%;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        justify-content: flex-end;
+    }
+
+    /* Empty dataset card */
+    #noDatasetAlert {
+        padding: 20px 14px !important;
+        width: 100%;
+        min-width: 0;
+    }
+
+    #noDatasetAlert h4 {
+        font-size: 1.15rem;
+        line-height: 1.4;
+    }
+
+    #noDatasetAlert p {
+        font-size: 0.92rem;
+        line-height: 1.6;
+        padding: 0 4px;
+    }
+
+    /* Upload and sample buttons */
+    #noDatasetAlert > .d-flex {
+        display: flex !important;
+        flex-direction: column;
+        align-items: stretch;
+        width: 100%;
+        gap: 12px !important;
+    }
+
+    #noDatasetAlert .btn-primary-custom,
+    #noDatasetAlert .btn-outline-custom {
+        width: 100%;
+        max-width: 100%;
+        min-width: 0;
+        justify-content: center;
+        text-align: center;
+        white-space: normal;
+        padding: 13px 10px;
+        font-size: 0.88rem;
+    }
+
+    /* KPI cards */
+    .kpi-grid {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 12px;
+    }
+
+    .kpi-card {
+        width: 100%;
+        min-width: 0;
+        padding: 16px;
+    }
+
+    .kpi-value {
+        font-size: 1.6rem;
+    }
+
+    .kpi-label {
+        font-size: 0.72rem;
+    }
+
+    /* Charts */
+    .chart-container-box {
+        width: 100%;
+        min-width: 0;
+        min-height: 250px;
+    }
+
+    /* Dashboard content */
+    .app-content {
+        padding: 12px;
+        width: 100%;
+        min-width: 0;
+    }
+
+    .card-custom {
+        width: 100%;
+        min-width: 0;
+        margin-bottom: 14px;
+    }
+
+    .card-body-custom {
+        padding: 14px;
+    }
+
+    /* Prevent oversized content */
+    img,
+    canvas,
+    svg {
+        max-width: 100%;
+    }
+
+    .table-responsive {
+        max-width: 100%;
+        overflow-x: auto;
+    }
+
+    /* Touch-friendly controls */
+    button,
+    .btn-primary-custom,
+    .btn-outline-custom {
+        min-height: 44px;
+    }
+}
+
+/* Extra-small phones */
+@media (max-width: 380px) {
+    .app-header {
+        padding: 9px;
+    }
+
+    .page-title {
+        font-size: 0.92rem;
+    }
+
+    .app-content {
+        padding: 9px;
+    }
+
+    #noDatasetAlert h4 {
+        font-size: 1.05rem;
+    }
+
+    .kpi-card {
+        padding: 12px;
+    }
+}
