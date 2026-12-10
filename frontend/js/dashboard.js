@@ -68,6 +68,57 @@ function renderDashboardData(profile) {
     renderTrendChart();
 }
 
+function getDashboardChartTheme() {
+    if (window.ThemeManager) {
+        return window.ThemeManager.getChartTokens();
+    }
+    const isDark = (document.documentElement.getAttribute("data-theme") || "light") === "dark";
+    return {
+        isDark,
+        textPrimary: isDark ? "#f8fafc" : "#0f172a",
+        textSecondary: isDark ? "#cbd5e1" : "#475569",
+        textMuted: isDark ? "#94a3b8" : "#64748b",
+        bgCard: isDark ? "#172033" : "#ffffff",
+        borderColor: isDark ? "#263248" : "#e2e8f0",
+        gridColor: isDark ? "rgba(148, 163, 184, 0.14)" : "rgba(148, 163, 184, 0.18)",
+    };
+}
+
+function applyThemeToChart(chart, { isDoughnut = false } = {}) {
+    if (!chart) return;
+    const t = getDashboardChartTheme();
+
+    if (isDoughnut && chart.data?.datasets?.[0]) {
+        chart.data.datasets[0].borderColor = t.bgCard;
+    }
+
+    if (chart.options?.plugins?.legend?.labels) {
+        chart.options.plugins.legend.labels.color = t.textSecondary;
+    }
+
+    if (chart.options?.plugins?.tooltip) {
+        chart.options.plugins.tooltip.backgroundColor = t.isDark ? "#0f172a" : "#1e293b";
+        chart.options.plugins.tooltip.titleColor = "#f8fafc";
+        chart.options.plugins.tooltip.bodyColor = "#e2e8f0";
+        chart.options.plugins.tooltip.borderColor = t.borderColor;
+        chart.options.plugins.tooltip.borderWidth = 1;
+    }
+
+    if (chart.options?.scales) {
+        if (chart.options.scales.y?.ticks) {
+            chart.options.scales.y.ticks.color = t.textMuted;
+        }
+        if (chart.options.scales.y?.grid) {
+            chart.options.scales.y.grid.color = t.gridColor;
+        }
+        if (chart.options.scales.x?.ticks) {
+            chart.options.scales.x.ticks.color = t.textMuted;
+        }
+    }
+
+    chart.update();
+}
+
 function renderCategoryChart(categories) {
     const canvas = document.getElementById("categoryChartCanvas");
     if (!canvas || !categories || categories.length === 0) return;
@@ -76,6 +127,7 @@ function renderCategoryChart(categories) {
 
     const labels = categories.map(c => c.segment);
     const data = categories.map(c => c.revenue || 0);
+    const t = getDashboardChartTheme();
 
     const colors = [
         "#4f46e5", "#06b6d4", "#f59e0b", "#10b981", "#ec4899", "#8b5cf6"
@@ -89,7 +141,7 @@ function renderCategoryChart(categories) {
                 data,
                 backgroundColor: colors.slice(0, labels.length),
                 borderWidth: 2,
-                borderColor: document.documentElement.getAttribute("data-theme") === "dark" ? "#172033" : "#ffffff",
+                borderColor: t.bgCard,
             }],
         },
         options: {
@@ -99,11 +151,16 @@ function renderCategoryChart(categories) {
                 legend: {
                     position: "bottom",
                     labels: {
-                        color: getComputedStyle(document.body).getPropertyValue("--text-secondary").trim(),
+                        color: t.textSecondary,
                         font: { family: "Inter", size: 12 },
                     },
                 },
                 tooltip: {
+                    backgroundColor: t.isDark ? "#0f172a" : "#1e293b",
+                    titleColor: "#f8fafc",
+                    bodyColor: "#e2e8f0",
+                    borderColor: t.borderColor,
+                    borderWidth: 1,
                     callbacks: {
                         label: (ctx) => ` ${ctx.label}: ${formatCurrency(ctx.raw)}`,
                     },
@@ -122,6 +179,7 @@ function renderRegionChart(regions) {
 
     const labels = regions.map(r => r.segment);
     const data = regions.map(r => r.revenue || 0);
+    const t = getDashboardChartTheme();
 
     regionChart = new Chart(canvas, {
         type: "bar",
@@ -130,7 +188,7 @@ function renderRegionChart(regions) {
             datasets: [{
                 label: "Revenue",
                 data,
-                backgroundColor: "rgba(79, 70, 229, 0.8)",
+                backgroundColor: "rgba(79, 70, 229, 0.85)",
                 borderRadius: 6,
             }],
         },
@@ -142,18 +200,23 @@ function renderRegionChart(regions) {
                     beginAtZero: true,
                     ticks: {
                         callback: (v) => `$${v >= 1000 ? (v / 1000).toFixed(0) + 'k' : v}`,
-                        color: getComputedStyle(document.body).getPropertyValue("--text-muted").trim(),
+                        color: t.textMuted,
                     },
-                    grid: { color: "rgba(148, 163, 184, 0.1)" },
+                    grid: { color: t.gridColor },
                 },
                 x: {
-                    ticks: { color: getComputedStyle(document.body).getPropertyValue("--text-muted").trim() },
+                    ticks: { color: t.textMuted },
                     grid: { display: false },
                 },
             },
             plugins: {
                 legend: { display: false },
                 tooltip: {
+                    backgroundColor: t.isDark ? "#0f172a" : "#1e293b",
+                    titleColor: "#f8fafc",
+                    bodyColor: "#e2e8f0",
+                    borderColor: t.borderColor,
+                    borderWidth: 1,
                     callbacks: {
                         label: (ctx) => ` Revenue: ${formatCurrency(ctx.raw)}`,
                     },
@@ -169,6 +232,8 @@ function renderTrendChart() {
 
     if (trendChart) trendChart.destroy();
 
+    const t = getDashboardChartTheme();
+
     // Default 11-month distribution from sample data
     const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov"];
     const revenues = [5899.98, 5219.96, 6110.00, 20389.99, 4105.00, 5849.00, 3090.00, 3920.00, 9960.00, 6837.00, 4974.00];
@@ -182,8 +247,8 @@ function renderTrendChart() {
                 {
                     label: "Revenue",
                     data: revenues,
-                    borderColor: "#4f46e5",
-                    backgroundColor: "rgba(79, 70, 229, 0.1)",
+                    borderColor: t.isDark ? "#818cf8" : "#4f46e5",
+                    backgroundColor: t.isDark ? "rgba(129, 140, 248, 0.14)" : "rgba(79, 70, 229, 0.1)",
                     fill: true,
                     tension: 0.35,
                     borderWidth: 2.5,
@@ -191,7 +256,7 @@ function renderTrendChart() {
                 {
                     label: "Profit",
                     data: profits,
-                    borderColor: "#10b981",
+                    borderColor: t.isDark ? "#34d399" : "#10b981",
                     backgroundColor: "transparent",
                     borderDash: [5, 5],
                     tension: 0.35,
@@ -207,12 +272,12 @@ function renderTrendChart() {
                     beginAtZero: true,
                     ticks: {
                         callback: (v) => `$${v >= 1000 ? (v / 1000).toFixed(0) + 'k' : v}`,
-                        color: getComputedStyle(document.body).getPropertyValue("--text-muted").trim(),
+                        color: t.textMuted,
                     },
-                    grid: { color: "rgba(148, 163, 184, 0.1)" },
+                    grid: { color: t.gridColor },
                 },
                 x: {
-                    ticks: { color: getComputedStyle(document.body).getPropertyValue("--text-muted").trim() },
+                    ticks: { color: t.textMuted },
                     grid: { display: false },
                 },
             },
@@ -220,11 +285,16 @@ function renderTrendChart() {
                 legend: {
                     position: "top",
                     labels: {
-                        color: getComputedStyle(document.body).getPropertyValue("--text-secondary").trim(),
+                        color: t.textSecondary,
                         font: { family: "Inter" },
                     },
                 },
                 tooltip: {
+                    backgroundColor: t.isDark ? "#0f172a" : "#1e293b",
+                    titleColor: "#f8fafc",
+                    bodyColor: "#e2e8f0",
+                    borderColor: t.borderColor,
+                    borderWidth: 1,
                     callbacks: {
                         label: (ctx) => ` ${ctx.dataset.label}: ${formatCurrency(ctx.raw)}`,
                     },
@@ -313,9 +383,16 @@ document.addEventListener("DOMContentLoaded", () => {
 
     // Re-render charts on theme toggle
     window.addEventListener("themeChanged", () => {
-        if (categoryChart) categoryChart.update();
-        if (regionChart) regionChart.update();
-        if (trendChart) trendChart.update();
+        applyThemeToChart(categoryChart, { isDoughnut: true });
+        applyThemeToChart(regionChart);
+        applyThemeToChart(trendChart);
+        if (trendChart && trendChart.data?.datasets?.length >= 2) {
+            const t = getDashboardChartTheme();
+            trendChart.data.datasets[0].borderColor = t.isDark ? "#818cf8" : "#4f46e5";
+            trendChart.data.datasets[0].backgroundColor = t.isDark ? "rgba(129, 140, 248, 0.14)" : "rgba(79, 70, 229, 0.1)";
+            trendChart.data.datasets[1].borderColor = t.isDark ? "#34d399" : "#10b981";
+            trendChart.update();
+        }
     });
 });
 

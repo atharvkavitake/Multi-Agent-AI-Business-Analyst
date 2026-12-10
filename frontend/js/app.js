@@ -44,21 +44,56 @@ const AppState = {
 };
 
 // Theme Management (Light / Dark)
+const ThemeManager = {
+    STORAGE_KEY: "bi_theme",
+
+    getTheme() {
+        return localStorage.getItem(this.STORAGE_KEY) || "light";
+    },
+
+    applyTheme(theme, dispatch = false) {
+        const normalized = theme === "dark" ? "dark" : "light";
+        document.documentElement.setAttribute("data-theme", normalized);
+        document.documentElement.setAttribute("data-bs-theme", normalized);
+        localStorage.setItem(this.STORAGE_KEY, normalized);
+        updateThemeIcon(normalized);
+        if (dispatch) {
+            window.dispatchEvent(new CustomEvent("themeChanged", { detail: { theme: normalized } }));
+        }
+        return normalized;
+    },
+
+    toggleTheme() {
+        const current = document.documentElement.getAttribute("data-theme") || this.getTheme();
+        const next = current === "light" ? "dark" : "light";
+        return this.applyTheme(next, true);
+    },
+
+    getChartTokens() {
+        const styles = getComputedStyle(document.documentElement);
+        const isDark = (document.documentElement.getAttribute("data-theme") || "light") === "dark";
+        return {
+            isDark,
+            textPrimary: styles.getPropertyValue("--text-primary").trim() || (isDark ? "#f8fafc" : "#0f172a"),
+            textSecondary: styles.getPropertyValue("--text-secondary").trim() || (isDark ? "#cbd5e1" : "#475569"),
+            textMuted: styles.getPropertyValue("--text-muted").trim() || (isDark ? "#94a3b8" : "#64748b"),
+            bgCard: styles.getPropertyValue("--bg-card").trim() || (isDark ? "#172033" : "#ffffff"),
+            borderColor: styles.getPropertyValue("--border-color").trim() || (isDark ? "#263248" : "#e2e8f0"),
+            gridColor: isDark ? "rgba(148, 163, 184, 0.14)" : "rgba(148, 163, 184, 0.18)",
+        };
+    },
+};
+
+window.ThemeManager = ThemeManager;
+
 function initTheme() {
-    const savedTheme = localStorage.getItem("bi_theme") || "light";
-    document.documentElement.setAttribute("data-theme", savedTheme);
-    updateThemeIcon(savedTheme);
+    ThemeManager.applyTheme(ThemeManager.getTheme(), false);
 
     const toggleBtn = document.getElementById("themeToggleBtn");
-    if (toggleBtn) {
+    if (toggleBtn && !toggleBtn.dataset.themeBound) {
+        toggleBtn.dataset.themeBound = "true";
         toggleBtn.addEventListener("click", () => {
-            const current = document.documentElement.getAttribute("data-theme") || "light";
-            const next = current === "light" ? "dark" : "light";
-            document.documentElement.setAttribute("data-theme", next);
-            localStorage.setItem("bi_theme", next);
-            updateThemeIcon(next);
-            // Trigger Plotly / Chart.js re-theme if available
-            window.dispatchEvent(new Event("themeChanged"));
+            ThemeManager.toggleTheme();
         });
     }
 }
@@ -66,9 +101,11 @@ function initTheme() {
 function updateThemeIcon(theme) {
     const toggleBtn = document.getElementById("themeToggleBtn");
     if (toggleBtn) {
-        toggleBtn.innerHTML = theme === "dark" 
-            ? '<i class="bi bi-sun-fill text-warning"></i>' 
+        toggleBtn.innerHTML = theme === "dark"
+            ? '<i class="bi bi-sun-fill text-warning"></i>'
             : '<i class="bi bi-moon-stars-fill"></i>';
+        toggleBtn.title = theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode";
+        toggleBtn.setAttribute("aria-label", toggleBtn.title);
     }
 }
 

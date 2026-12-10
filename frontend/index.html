@@ -3,6 +3,13 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <script>
+        (function () {
+            var t = localStorage.getItem("bi_theme") || "light";
+            document.documentElement.setAttribute("data-theme", t);
+            document.documentElement.setAttribute("data-bs-theme", t);
+        })();
+    </script>
     <title>Multi-Agent AI Business Analyst | Automated BI System</title>
     <!-- Google Fonts -->
     <link rel="preconnect" href="https://fonts.googleapis.com">

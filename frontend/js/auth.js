@@ -110,8 +110,37 @@ const Auth = {
     },
 };
 
-// Auto-run on DOM ready for authenticated pages
+// Auto-run on DOM ready for authenticated & auth pages
 document.addEventListener("DOMContentLoaded", () => {
     Auth.renderSidebarUserProfile();
+
+    // Ensure theme sync & toggle work even on auth pages without app.js
+    if (!window.ThemeManager) {
+        const savedTheme = localStorage.getItem("bi_theme") || "light";
+        const applyAuthTheme = (t) => {
+            const normalized = t === "dark" ? "dark" : "light";
+            document.documentElement.setAttribute("data-theme", normalized);
+            document.documentElement.setAttribute("data-bs-theme", normalized);
+            localStorage.setItem("bi_theme", normalized);
+            const btn = document.getElementById("themeToggleBtn");
+            if (btn) {
+                btn.innerHTML = normalized === "dark"
+                    ? '<i class="bi bi-sun-fill text-warning"></i>'
+                    : '<i class="bi bi-moon-stars-fill"></i>';
+                btn.title = normalized === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode";
+                btn.setAttribute("aria-label", btn.title);
+            }
+        };
+
+        applyAuthTheme(savedTheme);
+        const toggleBtn = document.getElementById("themeToggleBtn");
+        if (toggleBtn && !toggleBtn.dataset.themeBound) {
+            toggleBtn.dataset.themeBound = "true";
+            toggleBtn.addEventListener("click", () => {
+                const current = document.documentElement.getAttribute("data-theme") || "light";
+                applyAuthTheme(current === "light" ? "dark" : "light");
+            });
+        }
+    }
 });
 

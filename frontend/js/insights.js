@@ -102,7 +102,7 @@ function renderAllInsights(state) {
                             </div>
                             <div class="d-flex gap-2">
                                 <span class="badge-custom badge-primary">${r.priority}</span>
-                                <span class="badge bg-light text-dark border">${r.category}</span>
+                                <span class="badge-custom badge-neutral">${r.category}</span>
                             </div>
                         </div>
                         <div class="strategy-evidence">

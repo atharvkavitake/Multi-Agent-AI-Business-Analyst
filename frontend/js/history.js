@@ -209,7 +209,7 @@ async function loadHistory() {
                         <div class="small text-muted">${formattedDate.time}</div>
                     </td>
                     <td>
-                        <span class="badge bg-light text-secondary border">
+                        <span class="badge-custom badge-neutral">
                             <i class="bi bi-grid-3x3 me-1"></i> ${shapeStr}
                         </span>
                     </td>

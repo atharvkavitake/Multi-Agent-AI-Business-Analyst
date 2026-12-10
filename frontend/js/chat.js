@@ -179,28 +179,63 @@ document.addEventListener("DOMContentLoaded", () => {
             const canvas = document.getElementById(chartCanvasId);
             if (canvas) {
                 const cfg = data.chart_config;
-                new Chart(canvas, {
+                const tokens = window.ThemeManager
+                    ? window.ThemeManager.getChartTokens()
+                    : { textPrimary: "#0f172a", textMuted: "#64748b", gridColor: "rgba(148, 163, 184, 0.15)" };
+                const chartInstance = new Chart(canvas, {
                     type: cfg.type || "bar",
                     data: {
                         labels: cfg.labels,
                         datasets: cfg.datasets.map(d => ({
                             ...d,
-                            backgroundColor: "rgba(79, 70, 229, 0.75)",
+                            backgroundColor: "rgba(79, 70, 229, 0.8)",
                             borderRadius: 6,
                         })),
                     },
                     options: {
                         responsive: true,
                         maintainAspectRatio: false,
+                        scales: {
+                            y: {
+                                ticks: { color: tokens.textMuted },
+                                grid: { color: tokens.gridColor },
+                            },
+                            x: {
+                                ticks: { color: tokens.textMuted },
+                                grid: { display: false },
+                            },
+                        },
                         plugins: {
                             legend: { display: false },
-                            title: { display: !!cfg.title, text: cfg.title },
+                            title: { display: !!cfg.title, text: cfg.title, color: tokens.textPrimary },
                         },
                     },
                 });
+                chatCharts[chartCanvasId] = chartInstance;
             }
         }
     }
+
+    window.addEventListener("themeChanged", () => {
+        if (!window.ThemeManager) return;
+        const tokens = window.ThemeManager.getChartTokens();
+        Object.values(chatCharts).forEach(chart => {
+            if (!chart) return;
+            if (chart.options?.plugins?.title) {
+                chart.options.plugins.title.color = tokens.textPrimary;
+            }
+            if (chart.options?.scales?.y?.ticks) {
+                chart.options.scales.y.ticks.color = tokens.textMuted;
+            }
+            if (chart.options?.scales?.y?.grid) {
+                chart.options.scales.y.grid.color = tokens.gridColor;
+            }
+            if (chart.options?.scales?.x?.ticks) {
+                chart.options.scales.x.ticks.color = tokens.textMuted;
+            }
+            chart.update();
+        });
+    });
 
     function scrollToBottom() {
         if (chatMessages) {

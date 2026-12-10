@@ -67,7 +67,7 @@ function renderReportPreview(state) {
                     <span class="badge bg-secondary-subtle text-secondary small">${r.priority}</span>
                 </div>
                 <p class="small text-secondary mb-1"><strong>Evidence:</strong> ${r.supporting_evidence}</p>
-                <p class="small text-dark mb-0"><strong>Recommended Action:</strong> ${r.suggested_action}</p>
+                <p class="small mb-0"><strong>Recommended Action:</strong> ${r.suggested_action}</p>
             </div>
         `).join("");
     }

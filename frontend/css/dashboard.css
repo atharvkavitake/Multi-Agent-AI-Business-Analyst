@@ -41,7 +41,7 @@
 
 .dropzone-icon {
     font-size: 3rem;
-    color: var(--primary);
+    color: var(--accent-text);
     margin-bottom: 0.75rem;
     animation: floatUpDown 3s ease-in-out infinite;
 }
@@ -201,12 +201,12 @@
 }
 
 .tab-btn-custom:hover {
-    color: var(--primary);
+    color: var(--accent-text);
 }
 
 .tab-btn-custom.active {
-    color: var(--primary);
-    border-bottom-color: var(--primary);
+    color: var(--accent-text);
+    border-bottom-color: var(--accent-text);
 }
 
 /* Strategic Recommendation Card */
@@ -339,8 +339,8 @@
 }
 
 .chat-prompt-pill:hover {
-    border-color: var(--primary);
-    color: var(--primary);
+    border-color: var(--accent-color);
+    color: var(--accent-text);
     background-color: var(--primary-light);
 }
 
@@ -358,7 +358,7 @@
 .chat-input {
     flex: 1;
     min-width: 0;
-    background: var(--bg-base);
+    background: var(--bg-input);
     border: 1px solid var(--border-color);
     border-radius: var(--border-radius-md);
     padding: 0.75rem 1rem;
@@ -369,6 +369,6 @@
 }
 
 .chat-input:focus {
-    border-color: var(--primary);
-    box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.15);
+    border-color: var(--accent-color);
+    box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.2);
 }

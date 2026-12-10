@@ -3,6 +3,13 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <script>
+        (function () {
+            var t = localStorage.getItem("bi_theme") || "light";
+            document.documentElement.setAttribute("data-theme", t);
+            document.documentElement.setAttribute("data-bs-theme", t);
+        })();
+    </script>
     <title>Sign Up | Multi-Agent AI BI</title>
     <!-- Google Fonts -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -20,6 +27,9 @@
 
     <div class="auth-wrapper">
         <div class="auth-card auth-card-wide">
+            <button id="themeToggleBtn" class="theme-toggle-btn auth-theme-toggle" title="Toggle Theme" type="button">
+                <i class="bi bi-moon-stars-fill"></i>
+            </button>
             <div class="auth-header">
                 <div class="brand-icon">
                     <i class="bi bi-cpu-fill"></i>
