@@ -24,6 +24,9 @@ document.addEventListener("DOMContentLoaded", () => {
         showSuccess("Account created successfully! Please sign in with your credentials.");
     } else if (urlParams.get("reset") === "1") {
         showSuccess("Password reset successfully! You can now log in with your new password.");
+    } else if (urlParams.get("logged_out") === "1") {
+        showSuccess("You have been logged out successfully.");
+        window.history.replaceState({}, document.title, window.location.pathname);
     }
 
     // Toggle password visibility

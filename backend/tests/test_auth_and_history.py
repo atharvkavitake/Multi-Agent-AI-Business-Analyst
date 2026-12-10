@@ -374,3 +374,48 @@ def test_personalized_history_and_cross_user_isolation(client):
     # After deletion, User A's history is empty again
     history_after = client.get("/api/history", headers=headers_a).json()
     assert any(item["analysis_id"] == analysis_id for item in history_after["items"]) is False
+
+
+def test_logout_clears_session_cookie_and_preserves_account():
+    """
+    Verify logout endpoint clears the HttpOnly session cookie,
+    subsequent cookie-based requests are rejected with 401,
+    and user account remains intact for re-login.
+    """
+    uid = str(uuid.uuid4())[:8]
+    email = f"logout_test_{uid}@enterprise.com"
+    pwd = "LogoutPassword123!"
+
+    with TestClient(app) as cookie_client:
+        reg = cookie_client.post(
+            "/api/auth/register",
+            json={"full_name": "Logout Tester", "email": email, "password": pwd},
+        )
+        assert reg.status_code == 201
+        assert cookie_client.cookies.get("access_token") is not None
+
+        # Protected endpoint succeeds via session cookie
+        me_before = cookie_client.get("/api/auth/me")
+        assert me_before.status_code == 200
+        assert me_before.json()["email"] == email
+
+        # Call logout endpoint
+        logout_resp = cookie_client.post("/api/auth/logout")
+        assert logout_resp.status_code == 200
+        assert logout_resp.json()["success"] is True
+
+        # Cookie is cleared so protected endpoints return 401
+        me_after = cookie_client.get("/api/auth/me")
+        assert me_after.status_code == 401
+
+        hist_after = cookie_client.get("/api/history")
+        assert hist_after.status_code == 401
+
+        # Account was NOT deleted: user can sign back in
+        relogin = cookie_client.post(
+            "/api/auth/login",
+            json={"email": email, "password": pwd},
+        )
+        assert relogin.status_code == 200
+        assert relogin.json()["user"]["email"] == email
+

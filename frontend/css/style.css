@@ -298,6 +298,37 @@ body {
     flex-shrink: 0;
 }
 
+/* Visually separated Logout section at bottom of sidebar navigation */
+.sidebar-logout-section {
+    margin-top: auto;
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--border-color);
+}
+
+.nav-link-logout {
+    width: 100%;
+    background: transparent;
+    border: none;
+    text-align: left;
+    cursor: pointer;
+    color: var(--text-secondary);
+}
+
+.nav-link-logout i {
+    color: var(--danger);
+}
+
+.nav-link-logout:hover,
+.nav-link-logout:focus-visible {
+    background-color: var(--danger-bg);
+    color: var(--danger);
+    outline: none;
+}
+
+.nav-link-logout:focus-visible {
+    box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.35);
+}
+
 .sidebar-footer {
     padding: 0.9rem 1rem;
     border-top: 1px solid var(--border-color);

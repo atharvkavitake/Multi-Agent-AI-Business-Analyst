@@ -5,6 +5,24 @@
 const Auth = {
     TOKEN_KEY: "bi_access_token",
     USER_KEY: "bi_user_data",
+    PROTECTED_PAGES: [
+        "dashboard.html",
+        "upload.html",
+        "insights.html",
+        "chat.html",
+        "reports.html",
+        "history.html",
+        "profile.html",
+    ],
+
+    getCurrentPageName() {
+        const path = (window.location.pathname || "").split("/").pop();
+        return path ? path.toLowerCase() : "";
+    },
+
+    isProtectedPage() {
+        return this.PROTECTED_PAGES.includes(this.getCurrentPageName());
+    },
 
     getToken() {
         return localStorage.getItem(this.TOKEN_KEY) || "";
@@ -29,33 +47,112 @@ const Auth = {
         this.renderSidebarUserProfile();
     },
 
+    clearClientSession() {
+        localStorage.removeItem(this.TOKEN_KEY);
+        localStorage.removeItem(this.USER_KEY);
+        localStorage.removeItem("bi_active_dataset_id");
+        localStorage.removeItem("bi_active_dataset_name");
+        localStorage.removeItem("bi_active_analysis_id");
+        sessionStorage.removeItem("redirect_after_login");
+    },
+
+    requestLogout() {
+        const modalEl = this.ensureLogoutModal();
+        if (modalEl && window.bootstrap && window.bootstrap.Modal) {
+            const modal = window.bootstrap.Modal.getOrCreateInstance(modalEl);
+            modal.show();
+            return;
+        }
+
+        // Fallback if Bootstrap JS is unavailable
+        if (window.confirm("Are you sure you want to log out?")) {
+            this.logout();
+        }
+    },
+
+    ensureLogoutModal() {
+        let modalEl = document.getElementById("logoutConfirmModal");
+        if (modalEl) return modalEl;
+
+        modalEl = document.createElement("div");
+        modalEl.id = "logoutConfirmModal";
+        modalEl.className = "modal fade";
+        modalEl.tabIndex = -1;
+        modalEl.setAttribute("aria-labelledby", "logoutConfirmModalLabel");
+        modalEl.setAttribute("aria-hidden", "true");
+
+        modalEl.innerHTML = `
+            <div class="modal-dialog modal-dialog-centered modal-sm">
+                <div class="modal-content card-custom">
+                    <div class="modal-header">
+                        <h5 class="modal-title fw-bold d-flex align-items-center gap-2" id="logoutConfirmModalLabel">
+                            <i class="bi bi-box-arrow-right text-danger"></i> Confirm Logout
+                        </h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                    </div>
+                    <div class="modal-body">
+                        <p class="mb-1 fw-medium">Are you sure you want to log out?</p>
+                        <p class="small text-secondary mb-0">
+                            You will need to sign in again to access your datasets, insights, and saved reports.
+                        </p>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" id="cancelLogoutBtn" class="btn btn-outline-custom btn-sm" data-bs-dismiss="modal">
+                            Cancel
+                        </button>
+                        <button type="button" id="confirmLogoutBtn" class="btn btn-danger btn-sm">
+                            <i class="bi bi-box-arrow-right me-1"></i> Logout
+                        </button>
+                    </div>
+                </div>
+            </div>
+        `;
+
+        document.body.appendChild(modalEl);
+
+        const confirmBtn = document.getElementById("confirmLogoutBtn");
+        if (confirmBtn) {
+            confirmBtn.addEventListener("click", async () => {
+                confirmBtn.disabled = true;
+                confirmBtn.innerHTML = `<span class="spinner-border spinner-border-sm me-1"></span> Logging out...`;
+                await this.logout();
+            });
+        }
+
+        return modalEl;
+    },
+
     async logout() {
         try {
-            await fetch((window.API_BASE_URL || "") + "/api/auth/logout", {
-                method: "POST",
-                headers: {
-                    "Authorization": `Bearer ${this.getToken()}`,
-                },
-            });
+            if (typeof API !== "undefined" && typeof API.logout === "function") {
+                await API.logout();
+            } else {
+                const endpoint = (typeof API !== "undefined" && API.getEndpoint)
+                    ? API.getEndpoint("/api/auth/logout")
+                    : "/api/auth/logout";
+                await fetch(endpoint, {
+                    method: "POST",
+                    credentials: "include",
+                    headers: {
+                        "Authorization": `Bearer ${this.getToken()}`,
+                    },
+                });
+            }
         } catch (e) {
-            // Ignore network errors during logout
+            // Proceed with local session cleanup even if network call fails
         } finally {
-            localStorage.removeItem(this.TOKEN_KEY);
-            localStorage.removeItem(this.USER_KEY);
-            localStorage.removeItem("bi_active_dataset_id");
-            localStorage.removeItem("bi_active_dataset_name");
-            localStorage.removeItem("bi_active_analysis_id");
-            window.location.href = "login.html";
+            this.clearClientSession();
+            window.location.replace("login.html?logged_out=1");
         }
     },
 
     requireAuth() {
         if (!this.isAuthenticated()) {
-            const currentPath = window.location.pathname.split("/").pop();
-            if (currentPath && currentPath !== "login.html" && currentPath !== "signup.html" && currentPath !== "forgot-password.html" && currentPath !== "reset-password.html" && currentPath !== "index.html") {
+            const currentPath = this.getCurrentPageName();
+            if (currentPath && this.isProtectedPage()) {
                 sessionStorage.setItem("redirect_after_login", window.location.href);
             }
-            window.location.href = "login.html";
+            window.location.replace("login.html");
             return false;
         }
         return true;
@@ -65,7 +162,7 @@ const Auth = {
         if (this.isAuthenticated()) {
             const target = sessionStorage.getItem("redirect_after_login") || "dashboard.html";
             sessionStorage.removeItem("redirect_after_login");
-            window.location.href = target;
+            window.location.replace(target);
             return true;
         }
         return false;
@@ -89,15 +186,10 @@ const Auth = {
                     <div class="sidebar-user-name" title="${name}">${name}</div>
                     <div class="sidebar-user-email" title="${email}">${email}</div>
                 </div>
-                <button id="sidebarLogoutBtn" class="sidebar-logout-btn" title="Log Out" aria-label="Log Out">
+                <button id="sidebarLogoutBtn" type="button" class="sidebar-logout-btn js-logout-trigger" title="Log Out" aria-label="Log Out">
                     <i class="bi bi-box-arrow-right"></i>
                 </button>
             `;
-
-            const logoutBtn = document.getElementById("sidebarLogoutBtn");
-            if (logoutBtn) {
-                logoutBtn.addEventListener("click", () => this.logout());
-            }
         } else {
             profileBox.innerHTML = `
                 <div class="d-flex align-items-center justify-content-between w-100">
@@ -110,8 +202,52 @@ const Auth = {
     },
 };
 
+// Immediate route protection on protected pages (before page scripts initialize)
+if (Auth.isProtectedPage() && !Auth.isAuthenticated()) {
+    Auth.requireAuth();
+}
+
+// Block Back-Forward Cache (bfcache) restoration after logout
+window.addEventListener("pageshow", () => {
+    if (Auth.isProtectedPage() && !Auth.isAuthenticated()) {
+        if (document.body) {
+            document.body.style.display = "none";
+        }
+        window.location.replace("login.html");
+    }
+});
+
+// Sync logout across multiple open browser tabs
+window.addEventListener("storage", (event) => {
+    if (event.key === Auth.TOKEN_KEY && !event.newValue && Auth.isProtectedPage()) {
+        window.location.replace("login.html?logged_out=1");
+    }
+});
+
+// Shared click delegation for all sidebar Logout triggers
+document.addEventListener("click", (event) => {
+    const logoutTrigger = event.target.closest(".js-logout-trigger");
+    if (logoutTrigger) {
+        event.preventDefault();
+        // Close mobile sidebar drawer if open before showing modal
+        const sidebar = document.querySelector(".app-sidebar");
+        const backdrop = document.getElementById("sidebarBackdrop");
+        if (sidebar && sidebar.classList.contains("show")) {
+            sidebar.classList.remove("show");
+        }
+        if (backdrop && backdrop.classList.contains("show")) {
+            backdrop.classList.remove("show");
+        }
+        Auth.requestLogout();
+    }
+});
+
 // Auto-run on DOM ready for authenticated & auth pages
 document.addEventListener("DOMContentLoaded", () => {
+    if (Auth.isProtectedPage() && !Auth.requireAuth()) {
+        return;
+    }
+
     Auth.renderSidebarUserProfile();
 
     // Ensure theme sync & toggle work even on auth pages without app.js
@@ -143,4 +279,3 @@ document.addEventListener("DOMContentLoaded", () => {
         }
     }
 });
-

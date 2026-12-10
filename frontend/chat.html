@@ -8,6 +8,11 @@
             var t = localStorage.getItem("bi_theme") || "light";
             document.documentElement.setAttribute("data-theme", t);
             document.documentElement.setAttribute("data-bs-theme", t);
+            if (!localStorage.getItem("bi_access_token")) {
+                sessionStorage.setItem("redirect_after_login", window.location.href);
+                document.documentElement.style.display = "none";
+                window.location.replace("login.html");
+            }
         })();
     </script>
     <title>Business Intelligence Chat | Multi-Agent AI BI</title>
@@ -65,6 +70,12 @@
                 <a href="profile.html" class="nav-link-custom">
                     <i class="bi bi-person-circle"></i> Profile
                 </a>
+
+                <div class="sidebar-logout-section">
+                    <button type="button" class="nav-link-custom nav-link-logout js-logout-trigger" aria-label="Logout">
+                        <i class="bi bi-box-arrow-right"></i> Logout
+                    </button>
+                </div>
             </div>
 
             <div class="sidebar-footer">
