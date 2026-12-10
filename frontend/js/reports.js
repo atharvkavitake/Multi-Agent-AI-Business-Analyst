@@ -4,16 +4,22 @@
 
 document.addEventListener("DOMContentLoaded", async () => {
     if (window.Auth && !Auth.requireAuth()) return;
-    const analysisId = AppState.currentAnalysisId;
+
+    const urlParams = new URLSearchParams(window.location.search);
+    const analysisId = urlParams.get("analysis_id") || AppState.currentAnalysisId;
     const downloadBtn = document.getElementById("downloadPdfBtn");
 
     if (!analysisId) {
-        showToast("No active analysis found. Please run an analysis first.", "warning");
+        showToast("No active analysis found. Please run an analysis or select one from History.", "warning");
         return;
     }
 
     try {
         const state = await API.getAnalysisResults(analysisId);
+        AppState.setActiveAnalysis(state.analysis_id);
+        if (state.dataset_id) {
+            AppState.setActiveDataset(state.dataset_id, state.dataset_name);
+        }
         renderReportPreview(state);
     } catch (error) {
         console.error("Failed to load report data:", error);
@@ -21,14 +27,17 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
 
     if (downloadBtn) {
-        downloadBtn.addEventListener("click", () => {
+        downloadBtn.addEventListener("click", async () => {
             if (!analysisId) {
                 showToast("No active analysis to download.", "warning");
                 return;
             }
-            // Trigger PDF download from backend endpoint
-            const downloadUrl = API.getEndpoint(`/api/analysis/${analysisId}/report`);
-            window.open(downloadUrl, "_blank");
+            try {
+                showToast("Preparing executive PDF report...", "info");
+                await API.downloadReportPdf(analysisId);
+            } catch (err) {
+                showToast("Failed to download report: " + err.message, "danger");
+            }
         });
     }
 });

@@ -6,11 +6,14 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (window.Auth && !Auth.requireAuth()) return;
     initTabs();
 
-    let analysisId = AppState.currentAnalysisId;
+    const urlParams = new URLSearchParams(window.location.search);
+    const paramAnalysisId = urlParams.get("analysis_id");
+
+    let analysisId = paramAnalysisId || AppState.currentAnalysisId;
     const datasetId = AppState.currentDatasetId;
 
+    // Never auto-run a new analysis if an explicit historical analysis_id was requested
     if (!analysisId && datasetId) {
-        // If analysis hasn't been run yet, trigger it automatically
         try {
             showToast("Running multi-agent analysis on active dataset...", "info");
             const result = await API.runAnalysis(datasetId);
@@ -24,12 +27,16 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
 
     if (!analysisId) {
-        showToast("No active analysis found. Please upload a dataset first.", "warning");
+        showToast("No active analysis found. Please upload a dataset or open one from Analysis History.", "warning");
         return;
     }
 
     try {
         const state = await API.getAnalysisResults(analysisId);
+        AppState.setActiveAnalysis(state.analysis_id);
+        if (state.dataset_id) {
+            AppState.setActiveDataset(state.dataset_id, state.dataset_name);
+        }
         renderAllInsights(state);
     } catch (error) {
         console.error("Failed to load analysis state:", error);

@@ -297,68 +297,159 @@ class DataService:
         return response
 
     @staticmethod
-    def get_dataset(dataset_id: str) -> DatasetUploadResponse:
-        """Retrieve dataset metadata and preview by dataset_id."""
-        if dataset_id not in _DATASET_REGISTRY:
-            # Check if file exists on disk with matching UUID prefix
-            upload_dir = settings.upload_dir_path
-            matches = list(upload_dir.glob(f"{dataset_id}_*"))
-            if matches:
-                target_path = matches[0]
-                df = load_dataframe_from_file(target_path)
-                columns, preview = inspect_dataframe(df)
-                clean_name = target_path.name.replace(f"{dataset_id}_", "")
-                size_bytes = target_path.stat().st_size
-                upload_time = datetime.fromtimestamp(target_path.stat().st_ctime).isoformat() + "Z"
-                response = DatasetUploadResponse(
-                    dataset_id=dataset_id,
-                    filename=clean_name,
-                    file_size_bytes=size_bytes,
-                    file_size_formatted=format_bytes(size_bytes),
-                    row_count=len(df),
-                    column_count=len(df.columns),
-                    columns=columns,
-                    preview=preview,
-                    uploaded_at=upload_time,
-                )
-                _DATASET_REGISTRY[dataset_id] = {
-                    "metadata": response,
-                    "file_path": target_path,
-                    "row_count": len(df),
-                    "column_count": len(df.columns),
-                    "uploaded_at": upload_time,
-                    "user_id": None,
-                }
-                return response
+    def _resolve_dataset_record_and_path(
+        dataset_id: str, db: Optional[Any] = None, user_id: Optional[str] = None
+    ) -> Tuple[Optional[Any], Optional[Path]]:
+        """
+        Verify dataset ownership and locate the underlying file on disk across
+        in-memory registry, SQLAlchemy metadata, and upload directory fallback.
+        """
+        db_record = None
+        if db is not None:
+            try:
+                from backend.app.models.dataset import Dataset
+                db_record = db.query(Dataset).filter(Dataset.id == dataset_id).first()
+                if db_record and db_record.user_id is not None and db_record.user_id != user_id:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="You do not have permission to access this dataset.",
+                    )
+            except HTTPException:
+                raise
+            except Exception as e:
+                logger.warning(f"Database dataset lookup warning for {dataset_id}: {e}")
 
+        # Check in-memory registry ownership as well
+        if dataset_id in _DATASET_REGISTRY:
+            reg_entry = _DATASET_REGISTRY[dataset_id]
+            reg_owner = reg_entry.get("user_id")
+            if reg_owner is not None and reg_owner != user_id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="You do not have permission to access this dataset.",
+                )
+            reg_path = reg_entry.get("file_path")
+            if reg_path and Path(reg_path).exists():
+                return db_record, Path(reg_path)
+
+        # Try storage_path stored in DB
+        if db_record and db_record.storage_path:
+            db_path = Path(db_record.storage_path)
+            if db_path.exists():
+                return db_record, db_path
+
+        # Fallback: scan upload directory by UUID prefix
+        matches = list(settings.upload_dir_path.glob(f"{dataset_id}_*"))
+        if matches:
+            return db_record, matches[0]
+
+        return db_record, None
+
+    @staticmethod
+    def get_dataset(
+        dataset_id: str, db: Optional[Any] = None, user_id: Optional[str] = None
+    ) -> DatasetUploadResponse:
+        """Retrieve dataset metadata and preview by dataset_id with ownership check."""
+        db_record, target_path = DataService._resolve_dataset_record_and_path(
+            dataset_id, db=db, user_id=user_id
+        )
+
+        if dataset_id in _DATASET_REGISTRY and target_path is not None:
+            return _DATASET_REGISTRY[dataset_id]["metadata"]
+
+        if target_path and target_path.exists():
+            df = load_dataframe_from_file(target_path)
+            columns, preview = inspect_dataframe(df)
+            clean_name = (
+                db_record.dataset_name
+                if db_record
+                else target_path.name.replace(f"{dataset_id}_", "")
+            )
+            size_bytes = target_path.stat().st_size
+            upload_time = (
+                db_record.uploaded_at.isoformat() + "Z"
+                if db_record and db_record.uploaded_at
+                else datetime.fromtimestamp(target_path.stat().st_ctime).isoformat() + "Z"
+            )
+            owner_id = db_record.user_id if db_record else None
+            response = DatasetUploadResponse(
+                dataset_id=dataset_id,
+                filename=clean_name,
+                file_size_bytes=size_bytes,
+                file_size_formatted=format_bytes(size_bytes),
+                row_count=len(df),
+                column_count=len(df.columns),
+                columns=columns,
+                preview=preview,
+                uploaded_at=upload_time,
+            )
+            _DATASET_REGISTRY[dataset_id] = {
+                "metadata": response,
+                "file_path": target_path,
+                "row_count": len(df),
+                "column_count": len(df.columns),
+                "uploaded_at": upload_time,
+                "user_id": owner_id,
+            }
+            return response
+
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Dataset with ID '{dataset_id}' not found.",
+        )
+
+    @staticmethod
+    def get_dataset_dataframe(
+        dataset_id: str, db: Optional[Any] = None, user_id: Optional[str] = None
+    ) -> pd.DataFrame:
+        """Load and return the DataFrame for a given dataset_id with ownership check."""
+        _, target_path = DataService._resolve_dataset_record_and_path(
+            dataset_id, db=db, user_id=user_id
+        )
+        if not target_path or not target_path.exists():
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Dataset with ID '{dataset_id}' not found.",
             )
 
-        return _DATASET_REGISTRY[dataset_id]["metadata"]
-
-    @staticmethod
-    def get_dataset_dataframe(dataset_id: str) -> pd.DataFrame:
-        """Load and return the DataFrame for a given dataset_id."""
-        if dataset_id in _DATASET_REGISTRY:
-            target_path = _DATASET_REGISTRY[dataset_id]["file_path"]
-        else:
-            matches = list(settings.upload_dir_path.glob(f"{dataset_id}_*"))
-            if not matches:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail=f"Dataset with ID '{dataset_id}' not found.",
-                )
-            target_path = matches[0]
-
         return load_dataframe_from_file(target_path)
 
     @staticmethod
-    def list_datasets() -> List[DatasetListItem]:
-        """List all active datasets."""
-        items: List[DatasetListItem] = []
+    def list_datasets(
+        db: Optional[Any] = None, user_id: Optional[str] = None
+    ) -> List[DatasetListItem]:
+        """List active datasets strictly scoped to the authenticated user (or anonymous session)."""
+        if db is not None and user_id is not None:
+            from backend.app.models.dataset import Dataset
+            records = (
+                db.query(Dataset)
+                .filter(Dataset.user_id == user_id)
+                .order_by(Dataset.uploaded_at.desc())
+                .all()
+            )
+            items: List[DatasetListItem] = []
+            for r in records:
+                file_ok = bool(r.storage_path and Path(r.storage_path).exists()) or bool(
+                    list(settings.upload_dir_path.glob(f"{r.id}_*"))
+                )
+                if not file_ok:
+                    continue
+                items.append(
+                    DatasetListItem(
+                        dataset_id=r.id,
+                        filename=r.dataset_name,
+                        file_size_bytes=r.file_size or 0,
+                        row_count=r.row_count or 0,
+                        column_count=r.column_count or 0,
+                        uploaded_at=r.uploaded_at.isoformat() if r.uploaded_at else "",
+                    )
+                )
+            return items
+
+        items = []
         for d_id, data in _DATASET_REGISTRY.items():
+            if data.get("user_id") is not None and data.get("user_id") != user_id:
+                continue
             meta = data["metadata"]
             items.append(
                 DatasetListItem(
@@ -373,8 +464,14 @@ class DataService:
         return items
 
     @staticmethod
-    def delete_dataset(dataset_id: str) -> bool:
-        """Delete dataset file and remove from registry."""
+    def delete_dataset(
+        dataset_id: str, db: Optional[Any] = None, user_id: Optional[str] = None
+    ) -> bool:
+        """Delete dataset file and metadata after verifying ownership."""
+        db_record, resolved_path = DataService._resolve_dataset_record_and_path(
+            dataset_id, db=db, user_id=user_id
+        )
+
         deleted = False
         if dataset_id in _DATASET_REGISTRY:
             file_path = _DATASET_REGISTRY[dataset_id]["file_path"]
@@ -383,11 +480,20 @@ class DataService:
             del _DATASET_REGISTRY[dataset_id]
             deleted = True
 
+        if resolved_path and resolved_path.exists():
+            resolved_path.unlink()
+            deleted = True
+
         matches = list(settings.upload_dir_path.glob(f"{dataset_id}_*"))
         for m in matches:
             if m.exists():
                 m.unlink()
                 deleted = True
+
+        if db is not None and db_record is not None:
+            db.delete(db_record)
+            db.commit()
+            deleted = True
 
         if not deleted:
             raise HTTPException(

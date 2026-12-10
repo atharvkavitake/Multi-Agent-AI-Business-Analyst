@@ -102,7 +102,10 @@ document.addEventListener("DOMContentLoaded", () => {
             currentUploadedDatasetId = data.dataset_id;
             renderDatasetPreview(data);
         } catch (e) {
-            // Expired or not found
+            if (e && (e.status === 404 || e.status === 403)) {
+                AppState.setActiveDataset(null, null);
+                AppState.setActiveAnalysis(null);
+            }
         }
     }
 

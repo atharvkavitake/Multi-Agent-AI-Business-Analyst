@@ -419,3 +419,80 @@ def test_logout_clears_session_cookie_and_preserves_account():
         assert relogin.status_code == 200
         assert relogin.json()["user"]["email"] == email
 
+
+def test_history_restoration_and_dataset_isolation_after_cache_clear(client):
+    """
+    Verify that after clearing in-memory registries (simulating server restart):
+    - User A can still list datasets, load dataset profile/analytics, retrieve full
+      historical analysis results, and download the PDF report.
+    - User B receives 403 Forbidden on User A's dataset and analysis results.
+    """
+    from backend.app.orchestration.orchestrator import _ANALYSIS_REGISTRY
+    from backend.app.services.data_service import _DATASET_REGISTRY
+
+    uid_a = str(uuid.uuid4())[:8]
+    uid_b = str(uuid.uuid4())[:8]
+
+    reg_a = client.post(
+        "/api/auth/register",
+        json={"full_name": "Persist Alpha", "email": f"pa_{uid_a}@enterprise.com", "password": "Password123!"},
+    ).json()
+    headers_a = {"Authorization": f"Bearer {reg_a['access_token']}"}
+
+    reg_b = client.post(
+        "/api/auth/register",
+        json={"full_name": "Persist Beta", "email": f"pb_{uid_b}@enterprise.com", "password": "Password123!"},
+    ).json()
+    headers_b = {"Authorization": f"Bearer {reg_b['access_token']}"}
+
+    csv_content = (
+        "Date,Region,Product,Revenue,Cost\n"
+        "2026-01-10,North,Alpha,2000,900\n"
+        "2026-02-12,South,Beta,3500,1400\n"
+        "2026-03-15,East,Gamma,4200,1900\n"
+    )
+    up = client.post(
+        "/api/datasets/upload",
+        files={"file": ("persist_sales.csv", io.BytesIO(csv_content.encode("utf-8")), "text/csv")},
+        headers=headers_a,
+    )
+    assert up.status_code == 201
+    dataset_id = up.json()["dataset_id"]
+
+    run = client.post(f"/api/analysis/{dataset_id}/run", headers=headers_a)
+    assert run.status_code == 200
+    analysis_id = run.json()["analysis_id"]
+
+    # Simulate server restart by clearing both in-memory registries
+    _ANALYSIS_REGISTRY.clear()
+    _DATASET_REGISTRY.clear()
+
+    # User A's datasets list & profile recover cleanly from DB/disk
+    ds_list_a = client.get("/api/datasets", headers=headers_a)
+    assert ds_list_a.status_code == 200
+    assert any(d["dataset_id"] == dataset_id for d in ds_list_a.json())
+
+    prof_a = client.get(f"/api/datasets/{dataset_id}/profile", headers=headers_a)
+    assert prof_a.status_code == 200
+    assert prof_a.json()["kpis"]["total_revenue"] == 9700.0
+
+    # User A's full analysis results & PDF report recover cleanly from DB
+    res_a = client.get(f"/api/analysis/{analysis_id}/results", headers=headers_a)
+    assert res_a.status_code == 200
+    assert res_a.json()["analysis_id"] == analysis_id
+    assert res_a.json()["dataset_id"] == dataset_id
+
+    pdf_a = client.get(f"/api/analysis/{analysis_id}/report", headers=headers_a)
+    assert pdf_a.status_code == 200
+    assert pdf_a.headers["content-type"] == "application/pdf"
+
+    # User B must NOT see User A's datasets or access User A's dataset/analysis/report
+    ds_list_b = client.get("/api/datasets", headers=headers_b)
+    assert ds_list_b.status_code == 200
+    assert not any(d["dataset_id"] == dataset_id for d in ds_list_b.json())
+
+    assert client.get(f"/api/datasets/{dataset_id}/profile", headers=headers_b).status_code == 403
+    assert client.get(f"/api/analysis/{analysis_id}/results", headers=headers_b).status_code == 403
+    assert client.get(f"/api/analysis/{analysis_id}/report", headers=headers_b).status_code == 403
+
+

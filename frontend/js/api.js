@@ -35,11 +35,6 @@ const API = {
             });
 
             if (!response.ok) {
-                // Handle unauthorized session expiration
-                if (response.status === 401 && typeof Auth !== "undefined" && Auth.isAuthenticated()) {
-                    console.warn("[Auth] Session expired or unauthorized.");
-                }
-
                 let errorMsg = `Server error ${response.status}`;
                 try {
                     const errorJson = await response.json();
@@ -47,7 +42,18 @@ const API = {
                 } catch (e) {
                     // Fallback to text
                 }
-                throw new Error(errorMsg);
+
+                // Handle unauthorized session expiration on protected pages
+                const isAuthCheckPath = path.startsWith("/api/auth/login") || path.startsWith("/api/auth/register") || path.startsWith("/api/users/change-password");
+                if (response.status === 401 && !isAuthCheckPath && typeof Auth !== "undefined" && Auth.isProtectedPage && Auth.isProtectedPage()) {
+                    console.warn("[Auth] Session expired or unauthorized. Redirecting to login.");
+                    Auth.clearClientSession();
+                    Auth.requireAuth();
+                }
+
+                const err = new Error(errorMsg);
+                err.status = response.status;
+                throw err;
             }
 
             return await response.json();
@@ -217,5 +223,51 @@ const API = {
         return this.request(`/api/history/${analysisId}`, {
             method: "DELETE",
         });
+    },
+
+    async downloadReportPdf(analysisId) {
+        const url = this.getEndpoint(`/api/analysis/${analysisId}/report`);
+        const headers = {};
+        const token = (typeof Auth !== "undefined" && Auth.getToken) ? Auth.getToken() : localStorage.getItem("bi_access_token");
+        if (token) {
+            headers["Authorization"] = `Bearer ${token}`;
+        }
+
+        const response = await fetch(url, {
+            method: "GET",
+            headers,
+            credentials: "include",
+        });
+
+        if (!response.ok) {
+            let errorMsg = `Failed to download report (${response.status})`;
+            try {
+                const errJson = await response.json();
+                errorMsg = errJson.detail || errJson.message || errorMsg;
+            } catch (e) {
+                // ignore
+            }
+            const err = new Error(errorMsg);
+            err.status = response.status;
+            throw err;
+        }
+
+        const blob = await response.blob();
+        let filename = `Executive_Report_${analysisId.slice(0, 8)}.pdf`;
+        const disp = response.headers.get("Content-Disposition") || "";
+        const match = disp.match(/filename="?([^"]+)"?/i);
+        if (match && match[1]) {
+            filename = match[1];
+        }
+
+        const objectUrl = window.URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = objectUrl;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => window.URL.revokeObjectURL(objectUrl), 1500);
+        return true;
     },
 };

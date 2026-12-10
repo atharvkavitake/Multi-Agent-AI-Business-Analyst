@@ -43,7 +43,8 @@ async def download_report(
                 detail="You do not have permission to access or download this report.",
             )
 
-    state = AgentOrchestrator.get_analysis_state(analysis_id)
+    user_id = user.id if user else None
+    state = AgentOrchestrator.get_analysis_state(analysis_id, db=db, user_id=user_id)
     pdf_path = PDFReportService.generate_pdf_report(state)
 
     if not pdf_path.exists():

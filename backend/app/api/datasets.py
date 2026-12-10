@@ -58,13 +58,17 @@ async def upload_dataset(
     "",
     response_model=List[DatasetListItem],
     summary="List all uploaded datasets",
-    description="Returns metadata summaries for all currently loaded datasets.",
+    description="Returns metadata summaries for datasets owned by the authenticated user.",
 )
-async def list_datasets():
+async def list_datasets(
+    user: Optional[User] = Depends(get_optional_current_user),
+    db: Session = Depends(get_db),
+):
     """
-    Retrieve all registered datasets.
+    Retrieve registered datasets for the current user.
     """
-    return DataService.list_datasets()
+    user_id = user.id if user else None
+    return DataService.list_datasets(db=db, user_id=user_id)
 
 
 @router.get(
@@ -73,11 +77,16 @@ async def list_datasets():
     summary="Get dataset details and preview",
     description="Returns column metadata and sample rows for a specific dataset ID.",
 )
-async def get_dataset(dataset_id: str):
+async def get_dataset(
+    dataset_id: str,
+    user: Optional[User] = Depends(get_optional_current_user),
+    db: Session = Depends(get_db),
+):
     """
-    Retrieve specific dataset metadata by UUID.
+    Retrieve specific dataset metadata by UUID with ownership check.
     """
-    return DataService.get_dataset(dataset_id)
+    user_id = user.id if user else None
+    return DataService.get_dataset(dataset_id, db=db, user_id=user_id)
 
 
 @router.get(
@@ -89,12 +98,17 @@ async def get_dataset(dataset_id: str):
         "correlation matrix, and statistical anomaly detection (IQR, Z-Score, Isolation Forest)."
     ),
 )
-async def get_dataset_profile(dataset_id: str):
+async def get_dataset_profile(
+    dataset_id: str,
+    user: Optional[User] = Depends(get_optional_current_user),
+    db: Session = Depends(get_db),
+):
     """
     Run and return full deterministic analysis for an uploaded dataset.
     """
-    dataset_meta = DataService.get_dataset(dataset_id)
-    df = DataService.get_dataset_dataframe(dataset_id)
+    user_id = user.id if user else None
+    dataset_meta = DataService.get_dataset(dataset_id, db=db, user_id=user_id)
+    df = DataService.get_dataset_dataframe(dataset_id, db=db, user_id=user_id)
     payload = AnalyticsService.run_deterministic_analysis(
         df=df,
         dataset_id=dataset_id,
@@ -109,12 +123,17 @@ async def get_dataset_profile(dataset_id: str):
     summary="Get dynamic business chart specifications",
     description="Generates verified Plotly.js and Chart.js visualization specifications.",
 )
-async def get_dataset_visualizations(dataset_id: str):
+async def get_dataset_visualizations(
+    dataset_id: str,
+    user: Optional[User] = Depends(get_optional_current_user),
+    db: Session = Depends(get_db),
+):
     """
     Generate dynamic business chart configurations for an uploaded dataset.
     """
-    dataset_meta = DataService.get_dataset(dataset_id)
-    df = DataService.get_dataset_dataframe(dataset_id)
+    user_id = user.id if user else None
+    dataset_meta = DataService.get_dataset(dataset_id, db=db, user_id=user_id)
+    df = DataService.get_dataset_dataframe(dataset_id, db=db, user_id=user_id)
     response = VisualizationService.generate_dataset_visualizations(
         df=df,
         dataset_id=dataset_id,
@@ -129,11 +148,16 @@ async def get_dataset_visualizations(dataset_id: str):
     summary="Delete an uploaded dataset",
     description="Permanently removes the uploaded file and its metadata from the server.",
 )
-async def delete_dataset(dataset_id: str):
+async def delete_dataset(
+    dataset_id: str,
+    user: Optional[User] = Depends(get_optional_current_user),
+    db: Session = Depends(get_db),
+):
     """
-    Delete a dataset from storage and cache.
+    Delete a dataset from storage, cache, and database after ownership check.
     """
-    DataService.delete_dataset(dataset_id)
+    user_id = user.id if user else None
+    DataService.delete_dataset(dataset_id, db=db, user_id=user_id)
     return DatasetDeleteResponse(
         success=True,
         message=f"Dataset {dataset_id} successfully deleted.",

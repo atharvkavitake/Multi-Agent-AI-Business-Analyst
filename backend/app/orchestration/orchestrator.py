@@ -60,9 +60,9 @@ class AgentOrchestrator:
         analysis_id = str(uuid.uuid4())
         start_iso = datetime.utcnow().isoformat() + "Z"
 
-        # 1. Retrieve dataset and load DataFrame
-        dataset_meta = DataService.get_dataset(dataset_id)
-        df = DataService.get_dataset_dataframe(dataset_id)
+        # 1. Retrieve dataset and load DataFrame with ownership check
+        dataset_meta = DataService.get_dataset(dataset_id, db=db, user_id=user_id)
+        df = DataService.get_dataset_dataframe(dataset_id, db=db, user_id=user_id)
 
         logger.info(
             f"=== [ORCHESTRATOR] Starting Multi-Agent Pipeline ===\n"
@@ -233,19 +233,46 @@ class AgentOrchestrator:
         return state
 
     @staticmethod
-    def get_analysis_state(analysis_id: str) -> MultiAgentAnalysisState:
-        """Retrieve full consolidated analysis state by UUID."""
-        if analysis_id not in _ANALYSIS_REGISTRY:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Analysis session '{analysis_id}' not found.",
+    def get_analysis_state(
+        analysis_id: str, db: Optional[Any] = None, user_id: Optional[str] = None
+    ) -> MultiAgentAnalysisState:
+        """
+        Retrieve full consolidated analysis state by UUID.
+        Checks user ownership when database context is provided and falls back
+        to persisted HistoryService snapshots across server restarts.
+        """
+        if db is not None:
+            from backend.app.models.analysis_history import AnalysisHistory
+            record = db.query(AnalysisHistory).filter(AnalysisHistory.id == analysis_id).first()
+            if record and record.user_id is not None and record.user_id != user_id:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="You do not have permission to access this analysis session.",
+                )
+
+        if analysis_id in _ANALYSIS_REGISTRY:
+            return _ANALYSIS_REGISTRY[analysis_id]
+
+        if db is not None:
+            from backend.app.services.history_service import HistoryService
+            restored = HistoryService.get_persisted_analysis_state(
+                db=db, analysis_id=analysis_id, user_id=user_id
             )
-        return _ANALYSIS_REGISTRY[analysis_id]
+            if restored is not None:
+                _ANALYSIS_REGISTRY[analysis_id] = restored
+                return restored
+
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Analysis session '{analysis_id}' not found.",
+        )
 
     @staticmethod
-    def get_analysis_status(analysis_id: str) -> AnalysisStatusResponse:
+    def get_analysis_status(
+        analysis_id: str, db: Optional[Any] = None, user_id: Optional[str] = None
+    ) -> AnalysisStatusResponse:
         """Calculate progress percentage and current step for status polling."""
-        state = AgentOrchestrator.get_analysis_state(analysis_id)
+        state = AgentOrchestrator.get_analysis_state(analysis_id, db=db, user_id=user_id)
 
         completed_steps = sum(1 for s in state.steps.values() if s.status in ["completed", "fallback"])
         total_steps = len(state.steps)

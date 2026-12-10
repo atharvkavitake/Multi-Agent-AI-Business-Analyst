@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from backend.app.api.deps import get_optional_current_user
 from backend.app.database import get_db
 from backend.app.models.user import User
-from backend.app.orchestration.orchestrator import AgentOrchestrator
+from backend.app.orchestration.orchestrator import AgentOrchestrator, _ANALYSIS_REGISTRY
 from backend.app.orchestration.workflow import (
     AnalysisStatusResponse,
     MultiAgentAnalysisState,
@@ -56,11 +56,16 @@ async def run_analysis(
     summary="Get analysis execution progress and status",
     description="Returns current execution status, progress percentage (0-100), and active step for frontend progress bars.",
 )
-async def get_analysis_status(analysis_id: str):
+async def get_analysis_status(
+    analysis_id: str,
+    user: Optional[User] = Depends(get_optional_current_user),
+    db: Session = Depends(get_db),
+):
     """
     Poll the current status of an ongoing or completed analysis.
     """
-    return AgentOrchestrator.get_analysis_status(analysis_id)
+    user_id = user.id if user else None
+    return AgentOrchestrator.get_analysis_status(analysis_id, db=db, user_id=user_id)
 
 
 @router.get(
@@ -88,11 +93,16 @@ async def list_analysis_history(
     summary="Get complete multi-agent analysis results",
     description="Returns the complete consolidated state container with all agent outputs and deterministic data.",
 )
-async def get_analysis_results(analysis_id: str):
+async def get_analysis_results(
+    analysis_id: str,
+    user: Optional[User] = Depends(get_optional_current_user),
+    db: Session = Depends(get_db),
+):
     """
-    Retrieve full multi-agent state payload.
+    Retrieve full multi-agent state payload (from memory or persisted DB history).
     """
-    return AgentOrchestrator.get_analysis_state(analysis_id)
+    user_id = user.id if user else None
+    return AgentOrchestrator.get_analysis_state(analysis_id, db=db, user_id=user_id)
 
 
 @router.get(
@@ -100,11 +110,16 @@ async def get_analysis_results(analysis_id: str):
     summary="Get synthesized executive insights",
     description="Extracts the high-level business takeaways, top risks, opportunities, and strategic action items.",
 )
-async def get_analysis_insights(analysis_id: str):
+async def get_analysis_insights(
+    analysis_id: str,
+    user: Optional[User] = Depends(get_optional_current_user),
+    db: Session = Depends(get_db),
+):
     """
     Retrieve synthesized executive insights view.
     """
-    state = AgentOrchestrator.get_analysis_state(analysis_id)
+    user_id = user.id if user else None
+    state = AgentOrchestrator.get_analysis_state(analysis_id, db=db, user_id=user_id)
     kpis = state.deterministic_payload.kpis
 
     return {
@@ -150,8 +165,21 @@ async def delete_analysis(
     if user:
         try:
             HistoryService.delete_user_analysis(db, user_id=user.id, analysis_id=analysis_id)
-        except Exception:
-            pass
+        except HTTPException as he:
+            if he.status_code == status.HTTP_403_FORBIDDEN:
+                raise
+            # If only in memory (not yet persisted), allow registry cleanup below if unowned
+            if analysis_id not in _ANALYSIS_REGISTRY:
+                raise
+    else:
+        # Anonymous caller cannot delete an analysis owned by a registered user
+        from backend.app.models.analysis_history import AnalysisHistory
+        record = db.query(AnalysisHistory).filter(AnalysisHistory.id == analysis_id).first()
+        if record and record.user_id is not None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Authentication required to delete this analysis.",
+            )
     try:
         AgentOrchestrator.delete_analysis(analysis_id)
     except Exception:

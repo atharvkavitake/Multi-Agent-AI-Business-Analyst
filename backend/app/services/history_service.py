@@ -14,7 +14,24 @@ from fastapi import HTTPException, status
 from sqlalchemy.orm import Session
 
 from backend.app.models.analysis_history import AnalysisHistory
-from backend.app.orchestration.workflow import MultiAgentAnalysisState
+from backend.app.models.dataset import Dataset
+from backend.app.orchestration.workflow import AgentStepStatus, MultiAgentAnalysisState
+from backend.app.schemas.agent import (
+    AgentExecutionMeta,
+    AnomalyAgentResult,
+    BusinessAnalystResult,
+    ProfilingAgentResult,
+    ReportAgentResult,
+    StrategicRecommendation,
+    StrategyAgentResult,
+    TrendAgentResult,
+)
+from backend.app.schemas.analysis import (
+    BusinessKPIs,
+    ColumnSemanticMapping,
+    DataQualityReport,
+    DeterministicAnalysisPayload,
+)
 from backend.app.schemas.history import (
     AnalysisHistoryDetailResponse,
     AnalysisHistoryItemResponse,
@@ -54,20 +71,31 @@ class HistoryService:
 
         recs_data = [r.model_dump() for r in state.strategy_result.recommendations] if state.strategy_result else []
 
+        # Resolve dataset file size from DB if available
+        ds_size = 0
+        if state.dataset_id:
+            ds_row = db.query(Dataset).filter(Dataset.id == state.dataset_id).first()
+            if ds_row and ds_row.file_size:
+                ds_size = ds_row.file_size
+
+        viz_payload = {
+            "full_state": state.model_dump(mode="json"),
+        }
+
         record = AnalysisHistory(
             id=state.analysis_id,
             user_id=user_id,
             dataset_id=state.dataset_id,
             analysis_title=f"{state.dataset_name.rsplit('.', 1)[0].replace('_', ' ').title()} Analysis",
             dataset_name=state.dataset_name,
-            dataset_size=0,
+            dataset_size=ds_size,
             row_count=state.deterministic_payload.row_count if state.deterministic_payload else 0,
             column_count=state.deterministic_payload.column_count if state.deterministic_payload else 0,
             analysis_status=state.status,
             summary=state.report_result.executive_brief if state.report_result else "Analysis successfully completed.",
             insights_json=json.dumps(insights_data),
             recommendations_json=json.dumps(recs_data),
-            visualization_data_json="{}",
+            visualization_data_json=json.dumps(viz_payload),
             report_path=f"/api/analysis/{state.analysis_id}/report",
             execution_time_seconds=state.total_execution_time_seconds,
             created_at=datetime.utcnow(),
@@ -78,6 +106,173 @@ class HistoryService:
         db.commit()
         logger.info(f"Analysis '{state.analysis_id}' persisted for user_id='{user_id}'")
         return record
+
+    @staticmethod
+    def get_persisted_analysis_state(
+        db: Session, analysis_id: str, user_id: Optional[str] = None
+    ) -> Optional[MultiAgentAnalysisState]:
+        """
+        Reconstruct a full MultiAgentAnalysisState from persisted database history
+        after checking ownership. Supports both full_state JSON and legacy records.
+        """
+        record = db.query(AnalysisHistory).filter(AnalysisHistory.id == analysis_id).first()
+        if not record:
+            return None
+
+        if record.user_id is not None and record.user_id != user_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You do not have permission to access this analysis record.",
+            )
+
+        # 1. Preferred: deserialize full saved state if stored
+        if record.visualization_data_json:
+            try:
+                viz = json.loads(record.visualization_data_json)
+                if isinstance(viz, dict) and "full_state" in viz:
+                    return MultiAgentAnalysisState.model_validate(viz["full_state"])
+            except Exception as e:
+                logger.warning(f"Could not deserialize full_state for '{analysis_id}', reconstructing from summary fields: {e}")
+
+        # 2. Fallback reconstruction for legacy DB rows
+        insights = json.loads(record.insights_json) if record.insights_json else {}
+        recs_raw = json.loads(record.recommendations_json) if record.recommendations_json else []
+        k_raw = insights.get("kpi_summary", {})
+        quality_score = float(insights.get("quality_score") or 100.0)
+        created_iso = (record.created_at.isoformat() + "Z") if record.created_at else datetime.utcnow().isoformat() + "Z"
+        completed_iso = (record.completed_at.isoformat() + "Z") if record.completed_at else created_iso
+
+        # Attempt to compute live deterministic payload if dataset file still exists on disk
+        det_payload = None
+        if record.dataset_id:
+            try:
+                from backend.app.services.data_service import DataService
+                from backend.app.services.analysis_service import AnalyticsService
+                df = DataService.get_dataset_dataframe(record.dataset_id, db=db, user_id=user_id)
+                det_payload = AnalyticsService.run_deterministic_analysis(
+                    df=df,
+                    dataset_id=record.dataset_id,
+                    dataset_name=record.dataset_name,
+                )
+            except HTTPException as he:
+                if he.status_code == status.HTTP_403_FORBIDDEN:
+                    raise
+            except Exception:
+                det_payload = None
+
+        if det_payload is None:
+            det_payload = DeterministicAnalysisPayload(
+                dataset_id=record.dataset_id or "",
+                dataset_name=record.dataset_name,
+                row_count=record.row_count or 0,
+                column_count=record.column_count or 0,
+                quality_report=DataQualityReport(
+                    overall_score=quality_score,
+                    grade="A" if quality_score >= 90 else ("B" if quality_score >= 75 else "C"),
+                    total_rows=record.row_count or 0,
+                    total_columns=record.column_count or 0,
+                    total_cells=(record.row_count or 0) * (record.column_count or 0),
+                    missing_cells=0,
+                    missing_percentage=0.0,
+                    duplicate_rows=0,
+                    duplicate_percentage=0.0,
+                    columns_with_missing_values=[],
+                    cleanliness_factors={"completeness": quality_score, "uniqueness": 100.0, "consistency": 100.0},
+                    quality_summary=f"Persisted quality score: {quality_score:.1f}%.",
+                ),
+                column_mapping=ColumnSemanticMapping(),
+                numeric_stats=[],
+                categorical_stats=[],
+                kpis=BusinessKPIs(
+                    has_revenue=k_raw.get("total_revenue") is not None,
+                    total_revenue=k_raw.get("total_revenue"),
+                    has_profit=k_raw.get("total_profit") is not None,
+                    total_profit=k_raw.get("total_profit"),
+                    has_cost=False,
+                    total_cost=None,
+                    profit_margin_pct=k_raw.get("profit_margin_pct"),
+                    total_transactions=int(k_raw.get("total_transactions") or record.row_count or 0),
+                    avg_transaction_value=k_raw.get("avg_transaction_value"),
+                ),
+                category_breakdown=[],
+                region_breakdown=[],
+                correlations=[],
+                outliers=[],
+                computed_at=created_iso,
+            )
+
+        recs_parsed: List[StrategicRecommendation] = []
+        for idx, r in enumerate(recs_raw, start=1):
+            try:
+                recs_parsed.append(StrategicRecommendation.model_validate(r))
+            except Exception:
+                pass
+
+        meta_stub = AgentExecutionMeta(
+            agent_name="Persisted History Cache",
+            status="completed",
+            execution_time_seconds=0.0,
+            model_used="persisted-database-snapshot",
+            fallback_used=False,
+            timestamp=completed_iso,
+        )
+
+        return MultiAgentAnalysisState(
+            analysis_id=record.id,
+            dataset_id=record.dataset_id or "",
+            dataset_name=record.dataset_name,
+            status=record.analysis_status or "completed",
+            started_at=created_iso,
+            completed_at=completed_iso,
+            total_execution_time_seconds=record.execution_time_seconds or 0.0,
+            steps={
+                "profiling": AgentStepStatus(agent_name="Data Profiling Agent", status="completed"),
+                "analyst": AgentStepStatus(agent_name="Business Analyst Agent", status="completed"),
+                "trend": AgentStepStatus(agent_name="Trend Analysis Agent", status="completed"),
+                "anomaly": AgentStepStatus(agent_name="Anomaly Detection Agent", status="completed"),
+                "strategy": AgentStepStatus(agent_name="Business Strategy Agent", status="completed"),
+                "report": AgentStepStatus(agent_name="Report Generation Agent", status="completed"),
+            },
+            deterministic_payload=det_payload,
+            profiling_result=ProfilingAgentResult(
+                meta=meta_stub,
+                inferred_domain=insights.get("domain", "Commercial"),
+                dataset_structure_summary=f"{record.row_count or 0} rows × {record.column_count or 0} columns.",
+                data_quality_assessment=f"Overall Score: {quality_score:.1f}%.",
+                potential_business_metrics=[],
+                suggested_analysis_methods=[],
+            ),
+            analyst_result=BusinessAnalystResult(
+                meta=meta_stub,
+                executive_kpi_summary=record.summary or "Persisted business analysis summary.",
+                top_revenue_drivers=insights.get("top_revenue_drivers", []),
+            ),
+            trend_result=TrendAgentResult(
+                meta=meta_stub,
+                temporal_coverage="Historical snapshot",
+                has_temporal_data=False,
+                overall_trajectory=insights.get("trajectory", "Stable"),
+            ),
+            anomaly_result=AnomalyAgentResult(
+                meta=meta_stub,
+                total_anomalies_flagged=int(insights.get("anomalies_count") or 0),
+                systemic_risk_summary=f"{int(insights.get('anomalies_count') or 0)} anomaly records flagged in original run.",
+            ),
+            strategy_result=StrategyAgentResult(
+                meta=meta_stub,
+                recommendations=recs_parsed,
+                strategic_focus_summary=record.summary or "Saved strategic recommendations.",
+            ),
+            report_result=ReportAgentResult(
+                meta=meta_stub,
+                report_title=record.analysis_title or f"{record.dataset_name} Executive Report",
+                generated_at=completed_iso,
+                executive_brief=record.summary or "Saved executive briefing.",
+                kpi_highlights=k_raw,
+                strategic_takeaways=insights.get("top_revenue_drivers", []),
+            ),
+            errors=[],
+        )
 
     @staticmethod
     def list_user_history(

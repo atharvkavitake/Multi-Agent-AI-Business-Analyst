@@ -20,7 +20,6 @@ document.addEventListener("DOMContentLoaded", () => {
         return;
     }
 
-    // Attach filter listeners
     const applyBtn = document.getElementById("applyFiltersBtn");
     const resetBtn = document.getElementById("resetFiltersBtn");
     const searchInput = document.getElementById("historySearchInput");
@@ -28,9 +27,9 @@ document.addEventListener("DOMContentLoaded", () => {
     const sortSelect = document.getElementById("historySortSelect");
     const dateFromInput = document.getElementById("historyDateFrom");
     const dateToInput = document.getElementById("historyDateTo");
-
     const prevBtn = document.getElementById("prevPageBtn");
     const nextBtn = document.getElementById("nextPageBtn");
+    const tbody = document.getElementById("historyTableBody");
 
     if (applyBtn) {
         applyBtn.addEventListener("click", () => {
@@ -47,6 +46,22 @@ document.addEventListener("DOMContentLoaded", () => {
                 readFiltersFromUI();
                 loadHistory();
             }
+        });
+    }
+
+    if (statusSelect) {
+        statusSelect.addEventListener("change", () => {
+            historyState.page = 1;
+            readFiltersFromUI();
+            loadHistory();
+        });
+    }
+
+    if (sortSelect) {
+        sortSelect.addEventListener("change", () => {
+            historyState.page = 1;
+            readFiltersFromUI();
+            loadHistory();
         });
     }
 
@@ -82,7 +97,29 @@ document.addEventListener("DOMContentLoaded", () => {
         });
     }
 
-    // Initial load
+    // Delegated action handler for history table buttons
+    if (tbody) {
+        tbody.addEventListener("click", async (event) => {
+            const btn = event.target.closest("[data-history-action]");
+            if (!btn) return;
+
+            const action = btn.getAttribute("data-history-action");
+            const analysisId = btn.getAttribute("data-analysis-id") || "";
+            const datasetId = btn.getAttribute("data-dataset-id") || "";
+            const datasetName = btn.getAttribute("data-dataset-name") || "Dataset";
+
+            if (action === "load") {
+                await loadHistoricalAnalysis(analysisId, datasetId, datasetName, "dashboard.html");
+            } else if (action === "view") {
+                await loadHistoricalAnalysis(analysisId, datasetId, datasetName, "insights.html");
+            } else if (action === "download") {
+                await downloadReport(analysisId);
+            } else if (action === "delete") {
+                await deleteHistorySession(analysisId);
+            }
+        });
+    }
+
     loadHistory();
 });
 
@@ -112,6 +149,9 @@ async function loadHistory() {
 
     if (!tbody) return;
 
+    if (tableContainer) tableContainer.classList.remove("d-none");
+    if (emptyState) emptyState.classList.add("d-none");
+
     tbody.innerHTML = `
         <tr>
             <td colspan="8" class="text-center text-muted py-5">
@@ -132,7 +172,6 @@ async function loadHistory() {
             page_size: historyState.pageSize,
         });
 
-        // Handle both paginated response object and raw arrays gracefully
         let items = [];
         let totalCount = 0;
         let totalPages = 1;
@@ -154,23 +193,19 @@ async function loadHistory() {
         historyState.totalPages = Math.max(1, totalPages);
         historyState.page = currentPage;
 
-        if (countBadge) countBadge.innerText = `${totalCount} ${totalCount === 1 ? 'Session' : 'Sessions'}`;
+        if (countBadge) countBadge.innerText = `${totalCount} ${totalCount === 1 ? "Session" : "Sessions"}`;
 
         if (items.length === 0) {
             tbody.innerHTML = "";
             if (tableContainer) tableContainer.classList.add("d-none");
             if (emptyState) emptyState.classList.remove("d-none");
             if (paginationSummary) paginationSummary.innerText = "Showing 0 of 0 sessions";
-            if (pageIndicator) pageIndicator.innerText = `Page 1 of 1`;
+            if (pageIndicator) pageIndicator.innerText = "Page 1 of 1";
             if (prevBtn) prevBtn.disabled = true;
             if (nextBtn) nextBtn.disabled = true;
             return;
         }
 
-        if (tableContainer) tableContainer.classList.remove("d-none");
-        if (emptyState) emptyState.classList.add("d-none");
-
-        // Render table rows
         tbody.innerHTML = items.map(item => {
             let statusBadge = "badge-success";
             let statusLabel = "Completed";
@@ -192,16 +227,20 @@ async function loadHistory() {
 
             const rev = item.total_revenue != null ? formatCurrency(item.total_revenue) : "--";
             const prof = item.total_profit != null ? formatCurrency(item.total_profit) : "--";
-            const margin = item.profit_margin_pct != null ? `${item.profit_margin_pct.toFixed(1)}%` : "--";
+            const margin = item.profit_margin_pct != null ? `${Number(item.profit_margin_pct).toFixed(1)}%` : "--";
+            const titleText = escapeHtml(item.analysis_title || item.dataset_name);
+            const dsNameText = escapeHtml(item.dataset_name || "Dataset");
+            const safeDatasetId = escapeHtml(item.dataset_id || "");
+            const safeAnalysisId = escapeHtml(item.analysis_id || item.id);
 
             return `
                 <tr>
                     <td>
-                        <div class="fw-bold text-truncate" style="max-width: 220px;" title="${escapeHtml(item.dataset_name)}">
-                            ${escapeHtml(item.dataset_name)}
+                        <div class="fw-bold text-truncate" style="max-width: 240px;" title="${titleText}">
+                            ${titleText}
                         </div>
-                        <div class="small text-muted font-monospace text-truncate" style="max-width: 200px;">
-                            ${item.analysis_id.substring(0, 8)}...
+                        <div class="small text-secondary text-truncate" style="max-width: 240px;" title="${dsNameText}">
+                            <i class="bi bi-file-earmark-spreadsheet me-1"></i>${dsNameText}
                         </div>
                     </td>
                     <td>
@@ -218,17 +257,37 @@ async function loadHistory() {
                     <td class="text-success fw-semibold">${prof}</td>
                     <td>${margin}</td>
                     <td>
-                        <div class="d-flex align-items-center gap-1">
-                            <button class="btn btn-sm btn-primary-custom py-1 px-2" title="Inspect Dashboard" onclick="inspectAnalysis('${item.analysis_id}', '${item.dataset_id || ''}', '${escapeHtml(item.dataset_name)}')">
-                                <i class="bi bi-speedometer2"></i>
+                        <div class="d-flex align-items-center gap-1 flex-wrap">
+                            <button type="button"
+                                class="btn btn-sm btn-primary-custom py-1 px-2"
+                                title="View Analysis Insights"
+                                data-history-action="view"
+                                data-analysis-id="${safeAnalysisId}"
+                                data-dataset-id="${safeDatasetId}"
+                                data-dataset-name="${dsNameText}">
+                                <i class="bi bi-stars"></i> View
                             </button>
-                            <button class="btn btn-sm btn-outline-custom py-1 px-2" title="View AI Insights" onclick="inspectInsights('${item.analysis_id}', '${item.dataset_id || ''}', '${escapeHtml(item.dataset_name)}')">
-                                <i class="bi bi-stars text-primary"></i>
+                            <button type="button"
+                                class="btn btn-sm btn-outline-custom py-1 px-2"
+                                title="Load Dataset & Analytics on Dashboard"
+                                data-history-action="load"
+                                data-analysis-id="${safeAnalysisId}"
+                                data-dataset-id="${safeDatasetId}"
+                                data-dataset-name="${dsNameText}">
+                                <i class="bi bi-speedometer2 text-primary"></i> Load
                             </button>
-                            <button class="btn btn-sm btn-outline-custom py-1 px-2" title="Download PDF Report" onclick="downloadReport('${item.analysis_id}')">
+                            <button type="button"
+                                class="btn btn-sm btn-outline-custom py-1 px-2"
+                                title="Download PDF Report"
+                                data-history-action="download"
+                                data-analysis-id="${safeAnalysisId}">
                                 <i class="bi bi-file-earmark-pdf text-danger"></i>
                             </button>
-                            <button class="btn btn-sm btn-outline-danger py-1 px-2" title="Delete Session" onclick="deleteHistorySession('${item.analysis_id}')">
+                            <button type="button"
+                                class="btn btn-sm btn-outline-danger py-1 px-2"
+                                title="Delete Analysis"
+                                data-history-action="delete"
+                                data-analysis-id="${safeAnalysisId}">
                                 <i class="bi bi-trash"></i>
                             </button>
                         </div>
@@ -237,7 +296,6 @@ async function loadHistory() {
             `;
         }).join("");
 
-        // Update pagination controls
         const startIdx = (historyState.page - 1) * historyState.pageSize + 1;
         const endIdx = Math.min(startIdx + items.length - 1, totalCount);
         if (paginationSummary) {
@@ -251,50 +309,55 @@ async function loadHistory() {
 
     } catch (error) {
         console.error("Load history error:", error);
+        if (tableContainer) tableContainer.classList.remove("d-none");
+        if (emptyState) emptyState.classList.add("d-none");
         tbody.innerHTML = `
             <tr>
                 <td colspan="8" class="text-center text-danger py-4">
-                    <i class="bi bi-exclamation-triangle-fill me-2"></i> Failed to load history: ${error.message}
+                    <i class="bi bi-exclamation-triangle-fill me-2"></i> Failed to load analysis history: ${escapeHtml(error.message)}
                 </td>
             </tr>
         `;
     }
 }
 
-// Global action handlers
-window.inspectAnalysis = function(analysisId, datasetId, datasetName) {
-    if (window.AppState) {
-        AppState.setActiveAnalysis(analysisId);
-        if (datasetId) {
-            AppState.setActiveDataset(datasetId, datasetName);
+async function loadHistoricalAnalysis(analysisId, datasetId, datasetName, targetPage) {
+    if (!analysisId) return;
+
+    try {
+        // Verify ownership and restore authoritative dataset/analysis metadata from backend
+        const detail = await API.getAnalysisHistoryDetail(analysisId);
+        const resolvedDatasetId = detail.dataset_id || datasetId || "";
+        const resolvedDatasetName = detail.dataset_name || datasetName || "Dataset";
+
+        if (window.AppState) {
+            AppState.setActiveAnalysis(analysisId);
+            if (resolvedDatasetId) {
+                AppState.setActiveDataset(resolvedDatasetId, resolvedDatasetName);
+            } else {
+                AppState.setActiveDataset(null, null);
+            }
+        } else {
+            localStorage.setItem("bi_active_analysis_id", analysisId);
+            if (resolvedDatasetId) {
+                localStorage.setItem("bi_active_dataset_id", resolvedDatasetId);
+                localStorage.setItem("bi_active_dataset_name", resolvedDatasetName);
+            } else {
+                localStorage.removeItem("bi_active_dataset_id");
+                localStorage.removeItem("bi_active_dataset_name");
+            }
         }
-    } else {
-        localStorage.setItem("bi_active_analysis_id", analysisId);
-        if (datasetId) {
-            localStorage.setItem("bi_active_dataset_id", datasetId);
-            localStorage.setItem("bi_active_dataset_name", datasetName);
+
+        window.location.href = `${targetPage}?analysis_id=${encodeURIComponent(analysisId)}`;
+    } catch (err) {
+        console.error("Restore analysis error:", err);
+        if (window.showToast) {
+            showToast(`Unable to load selected analysis: ${err.message}`, "danger");
         }
     }
-    window.location.href = "dashboard.html";
-};
+}
 
-window.inspectInsights = function(analysisId, datasetId, datasetName) {
-    if (window.AppState) {
-        AppState.setActiveAnalysis(analysisId);
-        if (datasetId) {
-            AppState.setActiveDataset(datasetId, datasetName);
-        }
-    } else {
-        localStorage.setItem("bi_active_analysis_id", analysisId);
-        if (datasetId) {
-            localStorage.setItem("bi_active_dataset_id", datasetId);
-            localStorage.setItem("bi_active_dataset_name", datasetName);
-        }
-    }
-    window.location.href = "insights.html";
-};
-
-window.downloadReport = async function(analysisId) {
+async function downloadReport(analysisId) {
     try {
         if (window.showToast) showToast("Generating & downloading PDF report...", "info");
         await API.downloadReportPdf(analysisId);
@@ -305,13 +368,16 @@ window.downloadReport = async function(analysisId) {
             alert("Failed to download report: " + err.message);
         }
     }
-};
+}
 
-window.deleteHistorySession = async function(analysisId) {
+async function deleteHistorySession(analysisId) {
     if (!confirm("Are you sure you want to permanently delete this analysis session?")) return;
 
     try {
         await API.deleteAnalysis(analysisId);
+        if (window.AppState && AppState.currentAnalysisId === analysisId) {
+            AppState.setActiveAnalysis(null);
+        }
         if (window.showToast) showToast("Analysis session deleted successfully.", "success");
         loadHistory();
     } catch (error) {
@@ -321,7 +387,7 @@ window.deleteHistorySession = async function(analysisId) {
             alert("Failed to delete session: " + error.message);
         }
     }
-};
+}
 
 function formatDate(isoStr) {
     if (!isoStr) return { date: "--", time: "" };
@@ -338,5 +404,10 @@ function formatDate(isoStr) {
 
 function escapeHtml(str) {
     if (!str) return "";
-    return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
+    return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#039;");
 }

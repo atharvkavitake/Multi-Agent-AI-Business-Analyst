@@ -7,40 +7,108 @@ let categoryChart = null;
 let regionChart = null;
 
 async function initDashboard() {
-    const datasetId = AppState.currentDatasetId;
+    const urlParams = new URLSearchParams(window.location.search);
+    const paramAnalysisId = urlParams.get("analysis_id");
+    const paramDatasetId = urlParams.get("dataset_id");
 
-    if (!datasetId) {
-        document.getElementById("noDatasetAlert")?.classList.remove("d-none");
-        document.getElementById("kpiSection")?.classList.add("opacity-50");
+    let analysisId = paramAnalysisId || AppState.currentAnalysisId;
+    let datasetId = paramDatasetId || AppState.currentDatasetId;
+
+    // If launched from Analysis History (?analysis_id=...), restore verified analysis & dataset context
+    if (paramAnalysisId) {
+        try {
+            const detail = await API.getAnalysisHistoryDetail(paramAnalysisId);
+            analysisId = detail.analysis_id || paramAnalysisId;
+            datasetId = detail.dataset_id || datasetId;
+            AppState.setActiveAnalysis(analysisId);
+            if (datasetId) {
+                AppState.setActiveDataset(datasetId, detail.dataset_name || "Dataset");
+            }
+        } catch (err) {
+            console.warn("Unable to restore analysis from URL:", err);
+            AppState.setActiveAnalysis(null);
+            AppState.setActiveDataset(null, null);
+            showEmptyDashboard("The requested historical analysis could not be loaded or is unauthorized.");
+            return;
+        }
+    }
+
+    if (!datasetId && !analysisId) {
+        showEmptyDashboard();
         return;
     }
 
-    try {
-        // Fetch deterministic profile first
-        const profile = await API.getDatasetProfile(datasetId);
-        renderDashboardData(profile);
+    // Load live dataset profile when datasetId is present
+    let loadedProfile = null;
+    let loadedAnalysisState = null;
 
-        // Check if an analysis has already been executed for this dataset
-        const analysisId = AppState.currentAnalysisId;
-        if (analysisId) {
-            try {
-                const results = await API.getAnalysisResults(analysisId);
-                if (results.trend_result && results.trend_result.overall_trajectory) {
-                    const badge = document.getElementById("trendBadge");
-                    if (badge) badge.innerText = results.trend_result.overall_trajectory;
-                }
-            } catch (e) {
-                // Ignore if specific analysis expired
-            }
+    if (datasetId) {
+        try {
+            loadedProfile = await API.getDatasetProfile(datasetId);
+        } catch (err) {
+            console.warn("Dataset profile load failed:", err);
         }
-    } catch (error) {
-        console.error("Dashboard data load error:", error);
-        showToast("Unable to load dataset analytics. Please re-select dataset.", "danger");
+    }
+
+    if (analysisId) {
+        try {
+            loadedAnalysisState = await API.getAnalysisResults(analysisId);
+        } catch (err) {
+            console.warn("Analysis results load failed:", err);
+        }
+    }
+
+    if (loadedProfile) {
+        hideEmptyDashboard();
+        renderDashboardData(loadedProfile, loadedAnalysisState);
+
+        if (loadedAnalysisState?.trend_result?.overall_trajectory) {
+            const badge = document.getElementById("trendBadge");
+            if (badge) badge.innerText = loadedAnalysisState.trend_result.overall_trajectory;
+        }
+        return;
+    }
+
+    // Fallback: dataset file missing/expired on server, but persisted historical analysis state exists
+    if (loadedAnalysisState && loadedAnalysisState.deterministic_payload) {
+        hideEmptyDashboard();
+        if (loadedAnalysisState.dataset_id) {
+            AppState.setActiveDataset(loadedAnalysisState.dataset_id, loadedAnalysisState.dataset_name);
+        }
+        renderDashboardData(loadedAnalysisState.deterministic_payload, loadedAnalysisState);
+
+        if (loadedAnalysisState.trend_result?.overall_trajectory) {
+            const badge = document.getElementById("trendBadge");
+            if (badge) badge.innerText = loadedAnalysisState.trend_result.overall_trajectory;
+        }
+        showToast(
+            `Showing saved historical analytics for "${loadedAnalysisState.dataset_name}".`,
+            "info"
+        );
+        return;
+    }
+
+    // Neither live dataset nor persisted analysis is valid -> clear stale localStorage state cleanly
+    AppState.setActiveDataset(null, null);
+    AppState.setActiveAnalysis(null);
+    showEmptyDashboard("Previously selected dataset is no longer available. Please upload or select a dataset.");
+}
+
+function showEmptyDashboard(message = null) {
+    document.getElementById("noDatasetAlert")?.classList.remove("d-none");
+    document.getElementById("kpiSection")?.classList.add("opacity-50");
+    if (message) {
+        showToast(message, "warning");
     }
 }
 
-function renderDashboardData(profile) {
-    const kpis = profile.kpis;
+function hideEmptyDashboard() {
+    document.getElementById("noDatasetAlert")?.classList.add("d-none");
+    document.getElementById("kpiSection")?.classList.remove("opacity-50");
+}
+
+function renderDashboardData(profile, analysisState = null) {
+    const kpis = profile.kpis || {};
 
     // 1. Render KPI values
     const revEl = document.getElementById("kpiRevenue");
@@ -64,8 +132,9 @@ function renderDashboardData(profile) {
     // 4. Render Outliers Table
     renderOutliersTable(profile.outliers);
 
-    // 5. Render Trend Chart (Mock or extracted from period data)
-    renderTrendChart();
+    // 5. Render Trend Chart from real TrendAgentResult when available
+    const monthlyTrends = analysisState?.trend_result?.monthly_trends || [];
+    renderTrendChart(monthlyTrends);
 }
 
 function getDashboardChartTheme() {
@@ -226,7 +295,7 @@ function renderRegionChart(regions) {
     });
 }
 
-function renderTrendChart() {
+function renderTrendChart(monthlyTrends = []) {
     const canvas = document.getElementById("trendChartCanvas");
     if (!canvas) return;
 
@@ -234,10 +303,10 @@ function renderTrendChart() {
 
     const t = getDashboardChartTheme();
 
-    // Default 11-month distribution from sample data
-    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov"];
-    const revenues = [5899.98, 5219.96, 6110.00, 20389.99, 4105.00, 5849.00, 3090.00, 3920.00, 9960.00, 6837.00, 4974.00];
-    const profits = [1729.98, 1449.96, 1770.00, 5689.99, 1175.00, 1679.00, 980.00, 1090.00, 2890.00, 187.00, 1504.00];
+    const hasRealTrends = Array.isArray(monthlyTrends) && monthlyTrends.length > 0;
+    const months = hasRealTrends ? monthlyTrends.map(m => m.period) : ["No Trend Data Yet"];
+    const revenues = hasRealTrends ? monthlyTrends.map(m => m.revenue || 0) : [0];
+    const profits = hasRealTrends ? monthlyTrends.map(m => m.profit || 0) : [0];
 
     trendChart = new Chart(canvas, {
         type: "line",

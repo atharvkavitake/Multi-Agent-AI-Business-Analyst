@@ -4,11 +4,15 @@ Business Query & Chat REST API Endpoints.
 Handles natural language dataset queries executed safely via Agent 7 (Business Query Agent).
 """
 
-from typing import Any, Dict, List
-from fastapi import APIRouter, HTTPException, status
+from typing import Any, Dict, List, Optional
+from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
 
 from backend.app.agents.query_agent import BusinessQueryAgent
+from backend.app.api.deps import get_optional_current_user
+from backend.app.database import get_db
+from backend.app.models.user import User
 from backend.app.orchestration.orchestrator import AgentOrchestrator
 from backend.app.schemas.agent import QueryAgentResult
 from backend.app.services.data_service import DataService
@@ -36,12 +40,18 @@ class ChatRequest(BaseModel):
         "and returns factual text, evidence table, and chart configurations."
     ),
 )
-async def query_dataset(analysis_id: str, body: ChatRequest):
+async def query_dataset(
+    analysis_id: str,
+    body: ChatRequest,
+    user: Optional[User] = Depends(get_optional_current_user),
+    db: Session = Depends(get_db),
+):
     """
     Handle natural language query for a specific analysis session.
     """
-    state = AgentOrchestrator.get_analysis_state(analysis_id)
-    df = DataService.get_dataset_dataframe(state.dataset_id)
+    user_id = user.id if user else None
+    state = AgentOrchestrator.get_analysis_state(analysis_id, db=db, user_id=user_id)
+    df = DataService.get_dataset_dataframe(state.dataset_id, db=db, user_id=user_id)
 
     result = query_agent.run(
         query=body.question,
