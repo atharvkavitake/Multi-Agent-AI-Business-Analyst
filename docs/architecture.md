@@ -376,7 +376,7 @@ erDiagram
 
 ## 8. Frontend Enterprise UX Architecture
 
-The UI is built with modern, semantic **HTML5, CSS3, and JavaScript**, structured into 8 modular views:
+The UI is built with modern, semantic **HTML5, CSS3, and JavaScript**, structured into modular views:
 
 1. **Landing Page (`index.html`)**: Product value proposition, architecture workflow, live feature breakdown, and quick-start actions.
 2. **Main Dashboard (`dashboard.html`)**: High-level KPI summary cards (Revenue, Profit, Margin, Transactions), interactive macro charts, and recent activity.
@@ -385,7 +385,6 @@ The UI is built with modern, semantic **HTML5, CSS3, and JavaScript**, structure
 5. **Business Intelligence Chatbot (`chat.html`)**: Natural-language conversational interface with suggested prompt pills, real-time data table cards, and inline Plotly charts.
 6. **Executive Reports Center (`reports.html`)**: In-browser report viewer, summary metrics, and single-click downloadable PDF report.
 7. **Analysis History (`history.html`)**: Historical run repository with status badges, metadata inspection, and instant re-load.
-8. **Settings & AI Configuration (`settings.html`)**: Active AI provider selection (OpenRouter / Ollama), API status indicator, theme switcher (Light / Dark Mode), and system resource status.
 
 ---
 

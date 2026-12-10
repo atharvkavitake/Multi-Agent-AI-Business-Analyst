@@ -288,8 +288,7 @@ pytest -v
 │   ├── insights.html                   # AI Agent Insights & Strategy Explorer
 │   ├── chat.html                       # Natural Language BI Chatbot Interface
 │   ├── reports.html                    # PDF Report Preview & Download Center
-│   ├── history.html                    # Personalized Multi-Tenant Analysis Catalog
-│   └── settings.html                   # Model Selection & Host Configurations
+│   └── history.html                    # Personalized Multi-Tenant Analysis Catalog
 ├── Dockerfile                          # Multi-Stage Production Container Build
 ├── render.yaml                         # Render Infrastructure-as-Code Blueprint
 ├── Procfile                            # Universal PaaS Procfile
