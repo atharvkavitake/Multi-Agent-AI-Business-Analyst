@@ -13,7 +13,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     const datasetId = AppState.currentDatasetId;
 
     // Never auto-run a new analysis if an explicit historical analysis_id was requested
-    if (!analysisId && datasetId) {
+    if (!paramAnalysisId && !analysisId && datasetId) {
         try {
             showToast("Running multi-agent analysis on active dataset...", "info");
             const result = await API.runAnalysis(datasetId);
@@ -36,11 +36,13 @@ document.addEventListener("DOMContentLoaded", async () => {
         AppState.setActiveAnalysis(state.analysis_id);
         if (state.dataset_id) {
             AppState.setActiveDataset(state.dataset_id, state.dataset_name);
+        } else {
+            AppState.setActiveDataset(null, state.dataset_name || null);
         }
         renderAllInsights(state);
     } catch (error) {
         console.error("Failed to load analysis state:", error);
-        showToast("Failed to retrieve agent insights: " + error.message, "danger");
+        showToast("Historical analysis results or the associated dataset are no longer available.", "warning");
     }
 });
 

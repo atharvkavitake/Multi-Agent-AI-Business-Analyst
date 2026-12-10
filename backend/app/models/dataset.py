@@ -27,7 +27,7 @@ class Dataset(Base):
 
     # Relationships
     user = relationship("User", back_populates="datasets")
-    analyses = relationship("Analysis", back_populates="dataset", cascade="all, delete-orphan")
+    analyses = relationship("Analysis", back_populates="dataset", passive_deletes=True)
 
     # Compatibility properties for existing code references
     @property

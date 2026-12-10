@@ -496,3 +496,141 @@ def test_history_restoration_and_dataset_isolation_after_cache_clear(client):
     assert client.get(f"/api/analysis/{analysis_id}/report", headers=headers_b).status_code == 403
 
 
+def test_historical_workflow_dataset_deletion_and_missing_results(client):
+    """
+    Verify all historical recovery edge cases:
+    1. Deleting the dataset does NOT delete saved historical analysis results;
+       /api/history/{id} reports dataset_available=False, results_available=True,
+       and /api/analysis/{id}/results still returns the saved results.
+    2. An analysis with empty saved results regenerates safely if dataset exists.
+    3. An analysis with neither saved results nor dataset file reports
+       dataset_available=False, results_available=False, and /results returns 404.
+    """
+    from backend.app.database import SessionLocal
+    from backend.app.models.analysis_history import AnalysisHistory
+    from backend.app.orchestration.orchestrator import _ANALYSIS_REGISTRY
+
+    uid = str(uuid.uuid4())[:8]
+    reg = client.post(
+        "/api/auth/register",
+        json={
+            "full_name": "History Edge Tester",
+            "email": f"hedge_{uid}@enterprise.com",
+            "password": "Password123!",
+        },
+    ).json()
+    headers = {"Authorization": f"Bearer {reg['access_token']}"}
+    user_id = reg["user"]["id"]
+
+    # 1. Upload dataset and run analysis (Workflow A)
+    csv_content = (
+        "Date,Region,Product,Revenue,Cost\n"
+        "2026-04-01,North,Widget,4000,1800\n"
+        "2026-04-02,South,Gadget,6000,2400\n"
+    )
+    up = client.post(
+        "/api/datasets/upload",
+        files={"file": ("edge_sales.csv", io.BytesIO(csv_content.encode("utf-8")), "text/csv")},
+        headers=headers,
+    )
+    assert up.status_code == 201
+    dataset_id = up.json()["dataset_id"]
+
+    run = client.post(f"/api/analysis/{dataset_id}/run", headers=headers)
+    assert run.status_code == 200
+    analysis_id = run.json()["analysis_id"]
+
+    # Detail before dataset deletion: both dataset and results are available
+    detail_before = client.get(f"/api/history/{analysis_id}", headers=headers)
+    assert detail_before.status_code == 200
+    assert detail_before.json()["dataset_available"] is True
+    assert detail_before.json()["results_available"] is True
+
+    # 2. Delete the dataset -> historical analysis MUST remain intact
+    del_ds = client.delete(f"/api/datasets/{dataset_id}", headers=headers)
+    assert del_ds.status_code == 200
+
+    # Clear memory caches to ensure DB recovery path is exercised
+    _ANALYSIS_REGISTRY.pop(analysis_id, None)
+
+    detail_after_del = client.get(f"/api/history/{analysis_id}", headers=headers)
+    assert detail_after_del.status_code == 200
+    d_json = detail_after_del.json()
+    assert d_json["dataset_available"] is False
+    assert d_json["results_available"] is True
+    assert d_json["total_revenue"] == 10000.0
+
+    # Saved multi-agent results & PDF still load without re-uploading dataset
+    res_after_del = client.get(f"/api/analysis/{analysis_id}/results", headers=headers)
+    assert res_after_del.status_code == 200
+    assert res_after_del.json()["deterministic_payload"]["kpis"]["total_revenue"] == 10000.0
+
+    # 3. Upload a second dataset, insert a legacy analysis with NO saved results, verify regeneration
+    up2 = client.post(
+        "/api/datasets/upload",
+        files={"file": ("regen_sales.csv", io.BytesIO(csv_content.encode("utf-8")), "text/csv")},
+        headers=headers,
+    )
+    assert up2.status_code == 201
+    dataset_id_2 = up2.json()["dataset_id"]
+    regen_id = str(uuid.uuid4())
+
+    db = SessionLocal()
+    try:
+        db.add(
+            AnalysisHistory(
+                id=regen_id,
+                user_id=user_id,
+                dataset_id=dataset_id_2,
+                analysis_title="Legacy No-JSON Analysis",
+                dataset_name="regen_sales.csv",
+                row_count=2,
+                column_count=5,
+                analysis_status="completed",
+                summary=None,
+                insights_json=None,
+                recommendations_json=None,
+                visualization_data_json="{}",
+            )
+        )
+        # 4. Also create an orphan analysis with neither saved results nor dataset
+        orphan_id = str(uuid.uuid4())
+        db.add(
+            AnalysisHistory(
+                id=orphan_id,
+                user_id=user_id,
+                dataset_id=None,
+                analysis_title="Orphan Empty Analysis",
+                dataset_name="missing.csv",
+                row_count=0,
+                column_count=0,
+                analysis_status="completed",
+                summary=None,
+                insights_json=None,
+                recommendations_json=None,
+                visualization_data_json="{}",
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    regen_detail = client.get(f"/api/history/{regen_id}", headers=headers)
+    assert regen_detail.status_code == 200
+    assert regen_detail.json()["dataset_available"] is True
+    assert regen_detail.json()["results_available"] is True
+
+    regen_res = client.get(f"/api/analysis/{regen_id}/results", headers=headers)
+    assert regen_res.status_code == 200
+    assert regen_res.json()["deterministic_payload"]["kpis"]["total_revenue"] == 10000.0
+
+    orphan_detail = client.get(f"/api/history/{orphan_id}", headers=headers)
+    assert orphan_detail.status_code == 200
+    assert orphan_detail.json()["dataset_available"] is False
+    assert orphan_detail.json()["results_available"] is False
+
+    orphan_res = client.get(f"/api/analysis/{orphan_id}/results", headers=headers)
+    assert orphan_res.status_code == 404
+
+
+

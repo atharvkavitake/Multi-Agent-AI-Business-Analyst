@@ -393,6 +393,15 @@ class DataService:
             }
             return response
 
+        if db_record is not None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=(
+                    f"Dataset file for '{db_record.dataset_name}' (ID: '{dataset_id}') "
+                    f"is no longer available on server storage."
+                ),
+            )
+
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Dataset with ID '{dataset_id}' not found.",
@@ -403,10 +412,18 @@ class DataService:
         dataset_id: str, db: Optional[Any] = None, user_id: Optional[str] = None
     ) -> pd.DataFrame:
         """Load and return the DataFrame for a given dataset_id with ownership check."""
-        _, target_path = DataService._resolve_dataset_record_and_path(
+        db_record, target_path = DataService._resolve_dataset_record_and_path(
             dataset_id, db=db, user_id=user_id
         )
         if not target_path or not target_path.exists():
+            if db_record is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=(
+                        f"Dataset file for '{db_record.dataset_name}' (ID: '{dataset_id}') "
+                        f"is no longer available on server storage."
+                    ),
+                )
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Dataset with ID '{dataset_id}' not found.",
@@ -491,6 +508,11 @@ class DataService:
                 deleted = True
 
         if db is not None and db_record is not None:
+            # Preserve saved historical analyses by detaching dataset_id before deleting Dataset row
+            from backend.app.models.analysis_history import AnalysisHistory
+            db.query(AnalysisHistory).filter(
+                AnalysisHistory.dataset_id == dataset_id
+            ).update({"dataset_id": None}, synchronize_session=False)
             db.delete(db_record)
             db.commit()
             deleted = True

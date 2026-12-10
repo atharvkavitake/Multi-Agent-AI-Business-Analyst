@@ -137,8 +137,13 @@ class HistoryService:
         # 2. Fallback reconstruction for legacy DB rows
         insights = json.loads(record.insights_json) if record.insights_json else {}
         recs_raw = json.loads(record.recommendations_json) if record.recommendations_json else []
-        k_raw = insights.get("kpi_summary", {})
-        quality_score = float(insights.get("quality_score") or 100.0)
+        k_raw = insights.get("kpi_summary", {}) if isinstance(insights, dict) else {}
+        has_saved_results = bool(
+            (isinstance(k_raw, dict) and (k_raw.get("total_revenue") is not None or k_raw.get("total_transactions")))
+            or (isinstance(recs_raw, list) and len(recs_raw) > 0)
+            or (isinstance(insights, dict) and insights.get("top_revenue_drivers"))
+        )
+        quality_score = float(insights.get("quality_score") or 100.0) if isinstance(insights, dict) else 100.0
         created_iso = (record.created_at.isoformat() + "Z") if record.created_at else datetime.utcnow().isoformat() + "Z"
         completed_iso = (record.completed_at.isoformat() + "Z") if record.completed_at else created_iso
 
@@ -159,6 +164,10 @@ class HistoryService:
                     raise
             except Exception:
                 det_payload = None
+
+        # Neither saved results nor original dataset file are available
+        if det_payload is None and not has_saved_results:
+            return None
 
         if det_payload is None:
             det_payload = DeterministicAnalysisPayload(
@@ -395,7 +404,26 @@ class HistoryService:
         recs = json.loads(record.recommendations_json) if record.recommendations_json else []
         viz = json.loads(record.visualization_data_json) if record.visualization_data_json else {}
 
-        k = insights.get("kpi_summary", {})
+        k = insights.get("kpi_summary", {}) if isinstance(insights, dict) else {}
+
+        # Check whether raw dataset file still exists on disk
+        dataset_available = False
+        if record.dataset_id:
+            try:
+                from backend.app.services.data_service import DataService
+                _, ds_path = DataService._resolve_dataset_record_and_path(
+                    record.dataset_id, db=db, user_id=user_id
+                )
+                dataset_available = bool(ds_path and ds_path.exists())
+            except Exception:
+                dataset_available = False
+
+        has_full_state = isinstance(viz, dict) and "full_state" in viz
+        has_saved_kpis = isinstance(k, dict) and (
+            k.get("total_revenue") is not None or k.get("total_transactions") is not None
+        )
+        has_saved_recs = isinstance(recs, list) and len(recs) > 0
+        results_available = bool(has_full_state or has_saved_kpis or has_saved_recs or dataset_available)
 
         return AnalysisHistoryDetailResponse(
             id=record.id,
@@ -419,6 +447,8 @@ class HistoryService:
             recommendations_json=recs,
             visualization_data_json=viz,
             report_download_url=f"/api/analysis/{record.id}/report",
+            dataset_available=dataset_available,
+            results_available=results_available,
         )
 
     @staticmethod

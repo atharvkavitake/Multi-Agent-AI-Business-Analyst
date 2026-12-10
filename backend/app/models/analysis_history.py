@@ -17,7 +17,7 @@ class Analysis(Base):
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     user_id = Column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True)
-    dataset_id = Column(String(36), ForeignKey("datasets.id", ondelete="CASCADE"), nullable=True, index=True)
+    dataset_id = Column(String(36), ForeignKey("datasets.id", ondelete="SET NULL"), nullable=True, index=True)
     analysis_title = Column(String(255), nullable=False, default="AI Business Intelligence Analysis")
     dataset_name = Column(String(255), nullable=False)
     dataset_size = Column(Integer, default=0)

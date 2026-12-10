@@ -36,6 +36,8 @@ class AnalysisHistoryDetailResponse(AnalysisHistoryItemResponse):
     recommendations_json: Optional[List[Dict[str, Any]]] = None
     visualization_data_json: Optional[Dict[str, Any]] = None
     report_download_url: Optional[str] = None
+    dataset_available: bool = False
+    results_available: bool = True
 
 
 class AnalysisHistoryListResponse(BaseModel):
