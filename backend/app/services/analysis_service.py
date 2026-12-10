@@ -35,15 +35,15 @@ class ColumnDetector:
     """Heuristic and regex-based semantic column detector."""
 
     KEYWORDS = {
-        "revenue": [r"^revenue$", r"^sales$", r"^total[_\s]sales$", r"^amount$", r"^turnover$", r"^gross[_\s]sales$"],
-        "profit": [r"^profit$", r"^net[_\s]profit$", r"^earnings$", r"^net[_\s]income$", r"^margin[_\s]amt$"],
-        "cost": [r"^cost$", r"^expense$", r"^total[_\s]cost$", r"^cogs$", r"^expenditure$"],
+        "revenue": [r"^revenue$", r"^total[_\s]revenue$", r"^gross[_\s]revenue$", r"^net[_\s]revenue$", r"^sales$", r"^total[_\s]sales$", r"^net[_\s]sales$", r"^sales[_\s]amount$", r"^order[_\s]total$", r"^amount$", r"^turnover$", r"^gross[_\s]sales$"],
+        "profit": [r"^profit$", r"^net[_\s]profit$", r"^gross[_\s]profit$", r"^earnings$", r"^net[_\s]income$", r"^margin[_\s]amt$"],
+        "cost": [r"^cost$", r"^expense$", r"^total[_\s]cost$", r"^cogs$", r"^expenditure$", r"^unit[_\s]cost$"],
         "quantity": [r"^quantity$", r"^qty$", r"^units$", r"^units[_\s]sold$", r"^volume$"],
         "discount": [r"^discount$", r"^disc$", r"^discount[_\s]rate$", r"^rebate$"],
-        "date": [r"^date$", r"^order[_\s]date$", r"^transaction[_\s]date$", r"^invoice[_\s]date$", r"^created[_\s]at$", r"^timestamp$"],
-        "customer": [r"^customer[_\s]?id$", r"^customer$", r"^client[_\s]?id$", r"^buyer$", r"^account[_\s]?id$"],
-        "region": [r"^region$", r"^location$", r"^territory$", r"^zone$", r"^area$", r"^country$", r"^state$", r"^city$"],
-        "category": [r"^category$", r"^department$", r"^vertical$", r"^group$", r"^segment$", r"^class$"],
+        "date": [r"^date$", r"^order[_\s]date$", r"^transaction[_\s]date$", r"^invoice[_\s]date$", r"^sale[_\s]date$", r"^created[_\s]at$", r"^timestamp$"],
+        "customer": [r"^customer[_\s]?id$", r"^customer$", r"^customer[_\s]name$", r"^client[_\s]?id$", r"^buyer$", r"^account[_\s]?id$"],
+        "region": [r"^region$", r"^geographic[_\s]region$", r"^location$", r"^territory$", r"^zone$", r"^area$", r"^market$", r"^country$", r"^state$", r"^city$"],
+        "category": [r"^category$", r"^product[_\s]category$", r"^item[_\s]category$", r"^item[_\s]type$", r"^product[_\s]line$", r"^department$", r"^vertical$", r"^group$", r"^segment$", r"^class$"],
         "sub_category": [r"^sub[_\s\-]?category$", r"^sub[_\s\-]?dept$", r"^subgroup$"],
         "product": [r"^product[_\s]?name$", r"^product$", r"^item$", r"^sku$", r"^product[_\s]?id$"],
     }

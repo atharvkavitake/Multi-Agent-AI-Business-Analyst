@@ -20,6 +20,8 @@ from backend.app.schemas.agent import (
     AgentExecutionMeta,
     AnomalyAgentResult,
     BusinessAnalystResult,
+    ContextualizedAnomaly,
+    PeriodTrendPoint,
     ProfilingAgentResult,
     ReportAgentResult,
     StrategicRecommendation,
@@ -31,6 +33,8 @@ from backend.app.schemas.analysis import (
     ColumnSemanticMapping,
     DataQualityReport,
     DeterministicAnalysisPayload,
+    SegmentBreakdown,
+    StatisticalOutlier,
 )
 from backend.app.schemas.history import (
     AnalysisHistoryDetailResponse,
@@ -78,8 +82,40 @@ class HistoryService:
             if ds_row and ds_row.file_size:
                 ds_size = ds_row.file_size
 
+        charts_snapshot = {
+            "monthly_trends": (
+                [p.model_dump(mode="json") for p in state.trend_result.monthly_trends]
+                if state.trend_result and state.trend_result.monthly_trends
+                else []
+            ),
+            "has_temporal_data": bool(state.trend_result.has_temporal_data) if state.trend_result else False,
+            "temporal_coverage": state.trend_result.temporal_coverage if state.trend_result else None,
+            "overall_trajectory": state.trend_result.overall_trajectory if state.trend_result else None,
+            "category_breakdown": (
+                [c.model_dump(mode="json") for c in state.deterministic_payload.category_breakdown]
+                if state.deterministic_payload and state.deterministic_payload.category_breakdown
+                else []
+            ),
+            "region_breakdown": (
+                [r.model_dump(mode="json") for r in state.deterministic_payload.region_breakdown]
+                if state.deterministic_payload and state.deterministic_payload.region_breakdown
+                else []
+            ),
+            "outliers": (
+                [o.model_dump(mode="json") for o in state.deterministic_payload.outliers]
+                if state.deterministic_payload and state.deterministic_payload.outliers
+                else []
+            ),
+            "anomaly_insights": (
+                [a.model_dump(mode="json") for a in state.anomaly_result.high_impact_anomalies]
+                if state.anomaly_result and state.anomaly_result.high_impact_anomalies
+                else []
+            ),
+        }
+
         viz_payload = {
             "full_state": state.model_dump(mode="json"),
+            "charts": charts_snapshot,
         }
 
         record = AnalysisHistory(
@@ -126,39 +162,111 @@ class HistoryService:
             )
 
         # 1. Preferred: deserialize full saved state if stored
+        viz: Dict[str, Any] = {}
         if record.visualization_data_json:
             try:
-                viz = json.loads(record.visualization_data_json)
-                if isinstance(viz, dict) and "full_state" in viz:
-                    return MultiAgentAnalysisState.model_validate(viz["full_state"])
+                parsed_viz = json.loads(record.visualization_data_json)
+                if isinstance(parsed_viz, dict):
+                    viz = parsed_viz
+                if "full_state" in viz:
+                    state = MultiAgentAnalysisState.model_validate(viz["full_state"])
+                    # Opportunistically backfill missing chart slices if the raw dataset file is still available
+                    if record.dataset_id and state.deterministic_payload is not None:
+                        needs_trend_backfill = (
+                            not state.trend_result
+                            or (not state.trend_result.monthly_trends and bool(state.deterministic_payload.column_mapping.date_col))
+                        )
+                        needs_cat_backfill = (
+                            not state.deterministic_payload.category_breakdown
+                            and bool(state.deterministic_payload.column_mapping.category_col)
+                        )
+                        needs_reg_backfill = (
+                            not state.deterministic_payload.region_breakdown
+                            and bool(state.deterministic_payload.column_mapping.region_col)
+                        )
+                        if needs_trend_backfill or needs_cat_backfill or needs_reg_backfill:
+                            try:
+                                from backend.app.services.data_service import DataService
+                                from backend.app.services.analysis_service import AnalyticsService
+                                from backend.app.agents.trend_agent import TrendAnalysisAgent
+
+                                _, resolved_ds_path = DataService._resolve_dataset_record_and_path(
+                                    record.dataset_id, db=db, user_id=user_id
+                                )
+                                if resolved_ds_path and resolved_ds_path.exists():
+                                    df = DataService.get_dataset_dataframe(record.dataset_id, db=db, user_id=user_id)
+                                    live_det = AnalyticsService.run_deterministic_analysis(
+                                        df=df,
+                                        dataset_id=record.dataset_id,
+                                        dataset_name=record.dataset_name,
+                                    )
+                                    if needs_cat_backfill and live_det.category_breakdown:
+                                        state.deterministic_payload.category_breakdown = live_det.category_breakdown
+                                    if needs_reg_backfill and live_det.region_breakdown:
+                                        state.deterministic_payload.region_breakdown = live_det.region_breakdown
+                                    if needs_trend_backfill:
+                                        trend_facts = TrendAnalysisAgent()._calculate_deterministic_trends(live_det, df=df)
+                                        if trend_facts.get("has_temporal_data"):
+                                            meta_t = state.trend_result.meta if state.trend_result else AgentExecutionMeta(
+                                                agent_name="Trend Analysis Agent",
+                                                status="completed",
+                                                execution_time_seconds=0.0,
+                                                model_used="deterministic-backfill",
+                                                fallback_used=True,
+                                                timestamp=(record.completed_at.isoformat() + "Z") if record.completed_at else datetime.utcnow().isoformat() + "Z",
+                                            )
+                                            state.trend_result = TrendAgentResult(
+                                                meta=meta_t,
+                                                temporal_coverage=trend_facts.get("coverage", "Historical date range"),
+                                                has_temporal_data=True,
+                                                overall_trajectory=trend_facts.get("trajectory", "Stable"),
+                                                trajectory_slope=trend_facts.get("slope"),
+                                                monthly_trends=trend_facts.get("points", []),
+                                                growth_periods=trend_facts.get("growth_periods", []),
+                                                decline_periods=trend_facts.get("decline_periods", []),
+                                                seasonality_detected=trend_facts.get("seasonality_detected", False),
+                                                seasonality_notes=trend_facts.get("seasonality_notes", ""),
+                                            )
+                            except Exception as backfill_err:
+                                logger.debug(f"Chart backfill skipped for '{analysis_id}': {backfill_err}")
+                    return state
             except Exception as e:
                 logger.warning(f"Could not deserialize full_state for '{analysis_id}', reconstructing from summary fields: {e}")
 
-        # 2. Fallback reconstruction for legacy DB rows
+        # 2. Fallback reconstruction for legacy DB rows (or snapshots containing charts without full_state)
         insights = json.loads(record.insights_json) if record.insights_json else {}
         recs_raw = json.loads(record.recommendations_json) if record.recommendations_json else []
+        saved_charts = viz.get("charts", {}) if isinstance(viz.get("charts"), dict) else {}
         k_raw = insights.get("kpi_summary", {}) if isinstance(insights, dict) else {}
         has_saved_results = bool(
             (isinstance(k_raw, dict) and (k_raw.get("total_revenue") is not None or k_raw.get("total_transactions")))
             or (isinstance(recs_raw, list) and len(recs_raw) > 0)
             or (isinstance(insights, dict) and insights.get("top_revenue_drivers"))
+            or bool(saved_charts.get("category_breakdown") or saved_charts.get("region_breakdown") or saved_charts.get("monthly_trends"))
         )
         quality_score = float(insights.get("quality_score") or 100.0) if isinstance(insights, dict) else 100.0
         created_iso = (record.created_at.isoformat() + "Z") if record.created_at else datetime.utcnow().isoformat() + "Z"
         completed_iso = (record.completed_at.isoformat() + "Z") if record.completed_at else created_iso
 
-        # Attempt to compute live deterministic payload if dataset file still exists on disk
+        # Attempt to compute live deterministic payload & trends if dataset file still exists on disk
         det_payload = None
+        trend_facts: Dict[str, Any] = {"has_temporal_data": False}
+        regenerated_anomaly_result: Optional[AnomalyAgentResult] = None
         if record.dataset_id:
             try:
                 from backend.app.services.data_service import DataService
                 from backend.app.services.analysis_service import AnalyticsService
+                from backend.app.agents.trend_agent import TrendAnalysisAgent
+                from backend.app.agents.anomaly_agent import AnomalyDetectionAgent
+
                 df = DataService.get_dataset_dataframe(record.dataset_id, db=db, user_id=user_id)
                 det_payload = AnalyticsService.run_deterministic_analysis(
                     df=df,
                     dataset_id=record.dataset_id,
                     dataset_name=record.dataset_name,
                 )
+                trend_facts = TrendAnalysisAgent()._calculate_deterministic_trends(det_payload, df=df)
+                regenerated_anomaly_result = AnomalyDetectionAgent().generate_fallback(det_payload)
             except HTTPException as he:
                 if he.status_code == status.HTTP_403_FORBIDDEN:
                     raise
@@ -168,6 +276,41 @@ class HistoryService:
         # Neither saved results nor original dataset file are available
         if det_payload is None and not has_saved_results:
             return None
+
+        saved_cat_breakdown: List[SegmentBreakdown] = []
+        for item in saved_charts.get("category_breakdown", []) or []:
+            try:
+                saved_cat_breakdown.append(SegmentBreakdown.model_validate(item))
+            except Exception:
+                pass
+
+        saved_reg_breakdown: List[SegmentBreakdown] = []
+        for item in saved_charts.get("region_breakdown", []) or []:
+            try:
+                saved_reg_breakdown.append(SegmentBreakdown.model_validate(item))
+            except Exception:
+                pass
+
+        saved_outliers: List[StatisticalOutlier] = []
+        for item in saved_charts.get("outliers", []) or []:
+            try:
+                saved_outliers.append(StatisticalOutlier.model_validate(item))
+            except Exception:
+                pass
+
+        saved_trends: List[PeriodTrendPoint] = []
+        for item in saved_charts.get("monthly_trends", []) or []:
+            try:
+                saved_trends.append(PeriodTrendPoint.model_validate(item))
+            except Exception:
+                pass
+
+        saved_anomaly_insights: List[ContextualizedAnomaly] = []
+        for item in saved_charts.get("anomaly_insights", []) or []:
+            try:
+                saved_anomaly_insights.append(ContextualizedAnomaly.model_validate(item))
+            except Exception:
+                pass
 
         if det_payload is None:
             det_payload = DeterministicAnalysisPayload(
@@ -203,10 +346,10 @@ class HistoryService:
                     total_transactions=int(k_raw.get("total_transactions") or record.row_count or 0),
                     avg_transaction_value=k_raw.get("avg_transaction_value"),
                 ),
-                category_breakdown=[],
-                region_breakdown=[],
+                category_breakdown=saved_cat_breakdown,
+                region_breakdown=saved_reg_breakdown,
                 correlations=[],
-                outliers=[],
+                outliers=saved_outliers,
                 computed_at=created_iso,
             )
 
@@ -256,16 +399,40 @@ class HistoryService:
                 executive_kpi_summary=record.summary or "Persisted business analysis summary.",
                 top_revenue_drivers=insights.get("top_revenue_drivers", []),
             ),
-            trend_result=TrendAgentResult(
-                meta=meta_stub,
-                temporal_coverage="Historical snapshot",
-                has_temporal_data=False,
-                overall_trajectory=insights.get("trajectory", "Stable"),
+            trend_result=(
+                TrendAgentResult(
+                    meta=meta_stub,
+                    temporal_coverage=trend_facts.get("coverage", "Historical date range"),
+                    has_temporal_data=True,
+                    overall_trajectory=trend_facts.get("trajectory", insights.get("trajectory", "Stable")),
+                    trajectory_slope=trend_facts.get("slope"),
+                    monthly_trends=trend_facts.get("points", []),
+                    growth_periods=trend_facts.get("growth_periods", []),
+                    decline_periods=trend_facts.get("decline_periods", []),
+                    seasonality_detected=trend_facts.get("seasonality_detected", False),
+                    seasonality_notes=trend_facts.get("seasonality_notes", ""),
+                )
+                if trend_facts.get("has_temporal_data")
+                else TrendAgentResult(
+                    meta=meta_stub,
+                    temporal_coverage=saved_charts.get("temporal_coverage") or "Historical snapshot",
+                    has_temporal_data=bool(saved_trends) or bool(saved_charts.get("has_temporal_data")),
+                    overall_trajectory=saved_charts.get("overall_trajectory") or insights.get("trajectory", "Stable"),
+                    monthly_trends=saved_trends,
+                )
             ),
-            anomaly_result=AnomalyAgentResult(
-                meta=meta_stub,
-                total_anomalies_flagged=int(insights.get("anomalies_count") or 0),
-                systemic_risk_summary=f"{int(insights.get('anomalies_count') or 0)} anomaly records flagged in original run.",
+            anomaly_result=(
+                regenerated_anomaly_result
+                if regenerated_anomaly_result is not None
+                else AnomalyAgentResult(
+                    meta=meta_stub,
+                    total_anomalies_flagged=max(
+                        int(insights.get("anomalies_count") or 0),
+                        len(det_payload.outliers) if det_payload else 0,
+                    ),
+                    high_impact_anomalies=saved_anomaly_insights,
+                    systemic_risk_summary=f"{max(int(insights.get('anomalies_count') or 0), len(det_payload.outliers) if det_payload else 0)} anomaly records flagged in original run.",
+                )
             ),
             strategy_result=StrategyAgentResult(
                 meta=meta_stub,

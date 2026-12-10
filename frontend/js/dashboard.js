@@ -8,9 +8,47 @@ let regionChart = null;
 let dashboardContext = {
     isHistoricalMode: false,
     canRunNewAnalysis: false,
+    datasetAvailable: false,
+    expectedAnomalyCount: 0,
     datasetId: null,
     analysisId: null,
 };
+
+function convertVizTimeSeriesToMonthlyTrends(vizResp) {
+    const ts = vizResp?.time_series;
+    if (!ts || !Array.isArray(ts.labels) || ts.labels.length === 0 || !Array.isArray(ts.datasets)) {
+        return [];
+    }
+    const revSeries = ts.datasets.find(d => /rev/i.test(d.label || "")) || ts.datasets[0];
+    const profSeries = ts.datasets.find(d => /prof/i.test(d.label || ""));
+    return ts.labels.map((period, idx) => ({
+        period: String(period),
+        revenue: Number(revSeries?.data?.[idx] ?? 0),
+        profit: Number(profSeries?.data?.[idx] ?? 0),
+        growth_rate_pct: null,
+    }));
+}
+
+function mergeDeterministicPayloads(primary, secondary) {
+    if (!primary) return secondary;
+    if (!secondary) return primary;
+    return {
+        ...secondary,
+        ...primary,
+        kpis: (primary.kpis && (primary.kpis.total_revenue != null || primary.kpis.total_transactions))
+            ? primary.kpis
+            : secondary.kpis,
+        category_breakdown: (Array.isArray(primary.category_breakdown) && primary.category_breakdown.length > 0)
+            ? primary.category_breakdown
+            : (secondary.category_breakdown || []),
+        region_breakdown: (Array.isArray(primary.region_breakdown) && primary.region_breakdown.length > 0)
+            ? primary.region_breakdown
+            : (secondary.region_breakdown || []),
+        outliers: (Array.isArray(primary.outliers) && primary.outliers.length > 0)
+            ? primary.outliers
+            : (secondary.outliers || []),
+    };
+}
 
 async function initDashboard() {
     const urlParams = new URLSearchParams(window.location.search);
@@ -49,7 +87,9 @@ async function initDashboard() {
         }
 
         dashboardContext.datasetId = detail.dataset_id || null;
-        dashboardContext.canRunNewAnalysis = Boolean(detail.dataset_available && detail.dataset_id);
+        dashboardContext.datasetAvailable = Boolean(detail.dataset_available && detail.dataset_id);
+        dashboardContext.canRunNewAnalysis = dashboardContext.datasetAvailable;
+        dashboardContext.expectedAnomalyCount = Number(detail.insights_json?.anomalies_count ?? 0);
 
         if (!detail.results_available) {
             updateRunButtonState(false, "No saved results or dataset file available.");
@@ -60,7 +100,7 @@ async function initDashboard() {
             return;
         }
 
-        // Retrieve saved MultiAgentAnalysisState (server restores from DB snapshot or dataset)
+        // Retrieve saved MultiAgentAnalysisState (server restores from DB snapshot or regenerates from dataset)
         let savedState = null;
         try {
             savedState = await API.getAnalysisResults(detail.analysis_id);
@@ -68,16 +108,24 @@ async function initDashboard() {
             console.warn("Saved results state retrieval failed:", err);
         }
 
-        // Only fetch live dataset profile if needed AND available
+        if (savedState?.anomaly_result?.total_anomalies_flagged != null) {
+            dashboardContext.expectedAnomalyCount = Number(savedState.anomaly_result.total_anomalies_flagged);
+        }
+
+        // Only fetch live dataset profile as backup if any breakdown is missing AND dataset is available
         let liveProfile = null;
-        const needsLiveProfile = (
-            !savedState
-            || !savedState.deterministic_payload
-            || (savedState.deterministic_payload.category_breakdown?.length === 0
-                && savedState.deterministic_payload.region_breakdown?.length === 0
-                && savedState.deterministic_payload.outliers?.length === 0)
+        const savedDet = savedState?.deterministic_payload || null;
+        const needsLiveProfile = Boolean(
+            detail.dataset_available
+            && detail.dataset_id
+            && (
+                !savedDet
+                || !savedDet.category_breakdown?.length
+                || !savedDet.region_breakdown?.length
+                || !savedDet.outliers?.length
+            )
         );
-        if (needsLiveProfile && detail.dataset_available && detail.dataset_id) {
+        if (needsLiveProfile) {
             try {
                 liveProfile = await API.getDatasetProfile(detail.dataset_id);
             } catch (err) {
@@ -85,9 +133,11 @@ async function initDashboard() {
             }
         }
 
-        const payloadToRender = liveProfile || (savedState ? savedState.deterministic_payload : null) || {
+        const fallbackPayload = {
             kpis: {
+                has_revenue: detail.total_revenue != null,
                 total_revenue: detail.total_revenue,
+                has_profit: detail.total_profit != null,
                 total_profit: detail.total_profit,
                 profit_margin_pct: detail.profit_margin_pct,
                 total_transactions: detail.insights_json?.kpi_summary?.total_transactions ?? detail.row_count ?? 0,
@@ -98,9 +148,32 @@ async function initDashboard() {
             outliers: [],
         };
 
+        const payloadToRender = mergeDeterministicPayloads(savedDet, liveProfile) || fallbackPayload;
+
+        // Fetch live visualizations if monthly_trends are missing and dataset file is available
+        let resolvedTrends = savedState?.trend_result?.monthly_trends || [];
+        if (resolvedTrends.length === 0 && detail.dataset_available && detail.dataset_id) {
+            try {
+                const vizResp = await API.getDatasetVisualizations(detail.dataset_id);
+                resolvedTrends = convertVizTimeSeriesToMonthlyTrends(vizResp);
+            } catch (err) {
+                console.warn("Optional live visualization trend retrieval skipped:", err);
+            }
+        }
+
+        const renderState = savedState
+            ? {
+                ...savedState,
+                trend_result: {
+                    ...(savedState.trend_result || {}),
+                    monthly_trends: resolvedTrends,
+                },
+            }
+            : { trend_result: { monthly_trends: resolvedTrends } };
+
         hideEmptyDashboard();
         renderHistoricalBanner(detail);
-        renderDashboardData(payloadToRender, savedState);
+        renderDashboardData(payloadToRender, renderState);
 
         const trajectory = savedState?.trend_result?.overall_trajectory || detail.insights_json?.trajectory;
         if (trajectory) {
@@ -121,10 +194,12 @@ async function initDashboard() {
     // WORKFLOW A: Active Dataset / New Analysis Mode
     // -----------------------------------------------------------------
     dashboardContext.isHistoricalMode = false;
+    dashboardContext.expectedAnomalyCount = 0;
     let analysisId = AppState.currentAnalysisId;
     let datasetId = paramDatasetId || AppState.currentDatasetId;
 
     if (!datasetId && !analysisId) {
+        dashboardContext.datasetAvailable = false;
         updateRunButtonState(false, "Upload or select a dataset first.");
         showEmptyDashboard();
         return;
@@ -137,9 +212,11 @@ async function initDashboard() {
         try {
             loadedProfile = await API.getDatasetProfile(datasetId);
             dashboardContext.datasetId = datasetId;
+            dashboardContext.datasetAvailable = true;
             dashboardContext.canRunNewAnalysis = true;
         } catch (err) {
             console.warn("Dataset profile load failed:", err);
+            dashboardContext.datasetAvailable = false;
             dashboardContext.canRunNewAnalysis = false;
         }
     }
@@ -148,6 +225,9 @@ async function initDashboard() {
         try {
             loadedAnalysisState = await API.getAnalysisResults(analysisId);
             dashboardContext.analysisId = loadedAnalysisState.analysis_id;
+            if (loadedAnalysisState?.anomaly_result?.total_anomalies_flagged != null) {
+                dashboardContext.expectedAnomalyCount = Number(loadedAnalysisState.anomaly_result.total_anomalies_flagged);
+            }
         } catch (err) {
             console.warn("Active analysis state load failed:", err);
         }
@@ -156,7 +236,29 @@ async function initDashboard() {
     if (loadedProfile) {
         hideEmptyDashboard();
         hideHistoricalBanner();
-        renderDashboardData(loadedProfile, loadedAnalysisState);
+
+        // Populate monthly trends from visualization endpoint if not yet analyzed by agents
+        let activeTrends = loadedAnalysisState?.trend_result?.monthly_trends || [];
+        if (activeTrends.length === 0) {
+            try {
+                const vizResp = await API.getDatasetVisualizations(datasetId);
+                activeTrends = convertVizTimeSeriesToMonthlyTrends(vizResp);
+            } catch (err) {
+                console.warn("Active dataset trend preview skipped:", err);
+            }
+        }
+
+        const activeState = loadedAnalysisState
+            ? {
+                ...loadedAnalysisState,
+                trend_result: {
+                    ...(loadedAnalysisState.trend_result || {}),
+                    monthly_trends: activeTrends,
+                },
+            }
+            : { trend_result: { monthly_trends: activeTrends } };
+
+        renderDashboardData(loadedProfile, activeState);
 
         if (loadedAnalysisState?.trend_result?.overall_trajectory) {
             const badge = document.getElementById("trendBadge");
@@ -242,8 +344,88 @@ function updateRunButtonState(enabled, titleText = "") {
     }
 }
 
+function escapeDashText(val) {
+    if (val === null || val === undefined) return "";
+    return String(val)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+}
+
+function toggleChartEmptyState(canvasId, emptyId, isEmpty, titleText = null, descText = null) {
+    const canvas = document.getElementById(canvasId);
+    const emptyEl = document.getElementById(emptyId);
+    if (canvas) {
+        canvas.classList.toggle("d-none", isEmpty);
+    }
+    if (emptyEl) {
+        emptyEl.classList.toggle("d-none", !isEmpty);
+        if (titleText) {
+            const titleEl = emptyEl.querySelector(".chart-empty-state-title");
+            if (titleEl) titleEl.innerText = titleText;
+        }
+        if (descText) {
+            const descEl = emptyEl.querySelector(".chart-empty-state-desc");
+            if (descEl) descEl.innerText = descText;
+        }
+    }
+}
+
+function destroyAllCharts() {
+    if (trendChart) { trendChart.destroy(); trendChart = null; }
+    if (categoryChart) { categoryChart.destroy(); categoryChart = null; }
+    if (regionChart) { regionChart.destroy(); regionChart = null; }
+}
+
+function formatCompactAxisCurrency(value) {
+    const num = Number(value || 0);
+    const abs = Math.abs(num);
+    const sign = num < 0 ? "-" : "";
+    if (abs >= 1_000_000) return `${sign}$${(abs / 1_000_000).toFixed(1)}M`;
+    if (abs >= 1_000) return `${sign}$${(abs / 1_000).toFixed(abs >= 10_000 ? 0 : 1)}k`;
+    return `${sign}$${abs.toFixed(0)}`;
+}
+
+function formatPeriodLabel(period) {
+    const str = String(period || "").trim();
+    const match = /^(\d{4})-(\d{2})$/.exec(str);
+    if (!match) return str;
+    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const mIdx = parseInt(match[2], 10) - 1;
+    return (mIdx >= 0 && mIdx < 12) ? `${months[mIdx]} ${match[1]}` : str;
+}
+
+function formatAnomalyMetricValue(metricName, value) {
+    if (value === null || value === undefined || Number.isNaN(Number(value))) return "N/A";
+    const name = String(metricName || "").toLowerCase();
+    const isMonetary = /(revenue|sales|profit|cost|price|amount|margin|earning|turnover|cogs|expense)/.test(name);
+    return isMonetary ? formatCurrency(Number(value)) : formatNumber(Number(value));
+}
+
+function buildChartColors(count) {
+    const basePalette = [
+        "#4f46e5", "#06b6d4", "#f59e0b", "#10b981",
+        "#ec4899", "#8b5cf6", "#3b82f6", "#ef4444",
+        "#14b8a6", "#f97316", "#6366f1", "#84cc16",
+    ];
+    return Array.from({ length: count }, (_, idx) => basePalette[idx % basePalette.length]);
+}
+
 function showEmptyDashboard(titleText = null, messageText = null) {
     hideHistoricalBanner();
+    destroyAllCharts();
+    toggleChartEmptyState("trendChartCanvas", "trendChartEmpty", true);
+    toggleChartEmptyState("categoryChartCanvas", "categoryChartEmpty", true);
+    toggleChartEmptyState("regionChartCanvas", "regionChartEmpty", true);
+    const tbody = document.getElementById("outlierTableBody");
+    const countBadge = document.getElementById("outlierCountBadge");
+    if (tbody) {
+        tbody.innerHTML = `<tr><td colspan="5" class="text-center text-muted py-4">No active dataset analyzed yet.</td></tr>`;
+    }
+    if (countBadge) countBadge.innerText = "0 Flagged";
+
     const alertBox = document.getElementById("noDatasetAlert");
     const titleEl = document.getElementById("noDatasetTitle");
     const msgEl = document.getElementById("noDatasetMessage");
@@ -275,18 +457,25 @@ function renderDashboardData(profile, analysisState = null) {
     if (txnsEl) txnsEl.innerText = formatNumber(kpis.total_transactions);
     if (aovEl) aovEl.innerText = `AOV: ${formatCurrency(kpis.avg_transaction_value)}`;
 
+    const renderCtx = {
+        isHistoricalMode: dashboardContext.isHistoricalMode,
+        datasetAvailable: dashboardContext.datasetAvailable,
+        expectedAnomalyCount: dashboardContext.expectedAnomalyCount,
+        hasRevenueMetric: Boolean(kpis.has_revenue ?? (kpis.total_revenue !== null && kpis.total_revenue !== undefined)),
+    };
+
     // 2. Render Category Doughnut Chart
-    renderCategoryChart(profile.category_breakdown);
+    renderCategoryChart(profile.category_breakdown || [], renderCtx);
 
     // 3. Render Regional Bar Chart
-    renderRegionChart(profile.region_breakdown);
+    renderRegionChart(profile.region_breakdown || [], renderCtx);
 
     // 4. Render Outliers Table
-    renderOutliersTable(profile.outliers);
+    renderOutliersTable(profile.outliers || [], renderCtx);
 
-    // 5. Render Trend Chart from real TrendAgentResult when available
+    // 5. Render Trend Chart from real TrendAgentResult or live dataset visualization
     const monthlyTrends = analysisState?.trend_result?.monthly_trends || [];
-    renderTrendChart(monthlyTrends);
+    renderTrendChart(monthlyTrends, renderCtx);
 }
 
 function getDashboardChartTheme() {
@@ -340,27 +529,51 @@ function applyThemeToChart(chart, { isDoughnut = false } = {}) {
     chart.update();
 }
 
-function renderCategoryChart(categories) {
+function renderCategoryChart(categories, context = {}) {
     const canvas = document.getElementById("categoryChartCanvas");
-    if (!canvas || !categories || categories.length === 0) return;
+    if (!canvas) return;
 
-    if (categoryChart) categoryChart.destroy();
+    if (categoryChart) {
+        categoryChart.destroy();
+        categoryChart = null;
+    }
 
-    const labels = categories.map(c => c.segment);
-    const data = categories.map(c => c.revenue || 0);
+    const validCategories = Array.isArray(categories) ? categories.filter(c => c && c.segment) : [];
+    if (validCategories.length === 0 || typeof Chart === "undefined") {
+        const desc = (context.isHistoricalMode && !context.datasetAvailable)
+            ? "Category breakdown was not persisted in this legacy run and the original dataset file is unavailable."
+            : "No category, department, or product segment column was detected in this dataset.";
+        toggleChartEmptyState("categoryChartCanvas", "categoryChartEmpty", true, "No Category Breakdown", desc);
+        return;
+    }
+
+    const useRevenue = validCategories.some(c => c.revenue !== null && c.revenue !== undefined && Number(c.revenue) > 0);
+    const topCategories = validCategories.slice(0, 10);
+    const labels = topCategories.map(c => String(c.segment));
+    const data = topCategories.map(c => useRevenue ? Number(c.revenue || 0) : Number(c.transaction_count || 0));
+
+    if (data.every(v => v === 0)) {
+        toggleChartEmptyState(
+            "categoryChartCanvas",
+            "categoryChartEmpty",
+            true,
+            "No Positive Category Volume",
+            "Category groups were detected but all aggregated values are zero."
+        );
+        return;
+    }
+
+    toggleChartEmptyState("categoryChartCanvas", "categoryChartEmpty", false);
     const t = getDashboardChartTheme();
-
-    const colors = [
-        "#4f46e5", "#06b6d4", "#f59e0b", "#10b981", "#ec4899", "#8b5cf6"
-    ];
 
     categoryChart = new Chart(canvas, {
         type: "doughnut",
         data: {
             labels,
             datasets: [{
+                label: useRevenue ? "Revenue" : "Transactions",
                 data,
-                backgroundColor: colors.slice(0, labels.length),
+                backgroundColor: buildChartColors(labels.length),
                 borderWidth: 2,
                 borderColor: t.bgCard,
             }],
@@ -374,6 +587,8 @@ function renderCategoryChart(categories) {
                     labels: {
                         color: t.textSecondary,
                         font: { family: "Inter", size: 12 },
+                        boxWidth: 12,
+                        padding: 12,
                     },
                 },
                 tooltip: {
@@ -383,23 +598,44 @@ function renderCategoryChart(categories) {
                     borderColor: t.borderColor,
                     borderWidth: 1,
                     callbacks: {
-                        label: (ctx) => ` ${ctx.label}: ${formatCurrency(ctx.raw)}`,
+                        label: (ctx) => {
+                            const item = topCategories[ctx.dataIndex];
+                            const valStr = useRevenue ? formatCurrency(ctx.raw) : `${formatNumber(ctx.raw)} txns`;
+                            const shareStr = (item?.revenue_share_pct != null && useRevenue) ? ` (${item.revenue_share_pct}%)` : "";
+                            return ` ${ctx.label}: ${valStr}${shareStr}`;
+                        },
                     },
                 },
             },
-            cutout: "68%",
+            cutout: "66%",
         },
     });
 }
 
-function renderRegionChart(regions) {
+function renderRegionChart(regions, context = {}) {
     const canvas = document.getElementById("regionChartCanvas");
-    if (!canvas || !regions || regions.length === 0) return;
+    if (!canvas) return;
 
-    if (regionChart) regionChart.destroy();
+    if (regionChart) {
+        regionChart.destroy();
+        regionChart = null;
+    }
 
-    const labels = regions.map(r => r.segment);
-    const data = regions.map(r => r.revenue || 0);
+    const validRegions = Array.isArray(regions) ? regions.filter(r => r && r.segment) : [];
+    if (validRegions.length === 0 || typeof Chart === "undefined") {
+        const desc = (context.isHistoricalMode && !context.datasetAvailable)
+            ? "Regional breakdown was not persisted in this legacy run and the original dataset file is unavailable."
+            : "No region, country, state, territory, or city column was detected in this dataset.";
+        toggleChartEmptyState("regionChartCanvas", "regionChartEmpty", true, "No Geographic Breakdown", desc);
+        return;
+    }
+
+    const useRevenue = validRegions.some(r => r.revenue !== null && r.revenue !== undefined && Number(r.revenue) > 0);
+    const topRegions = validRegions.slice(0, 12);
+    const labels = topRegions.map(r => String(r.segment));
+    const data = topRegions.map(r => useRevenue ? Number(r.revenue || 0) : Number(r.transaction_count || 0));
+
+    toggleChartEmptyState("regionChartCanvas", "regionChartEmpty", false);
     const t = getDashboardChartTheme();
 
     regionChart = new Chart(canvas, {
@@ -407,10 +643,11 @@ function renderRegionChart(regions) {
         data: {
             labels,
             datasets: [{
-                label: "Revenue",
+                label: useRevenue ? "Revenue" : "Transactions",
                 data,
-                backgroundColor: "rgba(79, 70, 229, 0.85)",
+                backgroundColor: t.isDark ? "rgba(129, 140, 248, 0.85)" : "rgba(79, 70, 229, 0.85)",
                 borderRadius: 6,
+                maxBarThickness: 48,
             }],
         },
         options: {
@@ -420,7 +657,7 @@ function renderRegionChart(regions) {
                 y: {
                     beginAtZero: true,
                     ticks: {
-                        callback: (v) => `$${v >= 1000 ? (v / 1000).toFixed(0) + 'k' : v}`,
+                        callback: (v) => useRevenue ? formatCompactAxisCurrency(v) : formatNumber(v),
                         color: t.textMuted,
                     },
                     grid: { color: t.gridColor },
@@ -431,7 +668,14 @@ function renderRegionChart(regions) {
                 },
             },
             plugins: {
-                legend: { display: false },
+                legend: {
+                    display: true,
+                    position: "top",
+                    labels: {
+                        color: t.textSecondary,
+                        font: { family: "Inter", size: 12 },
+                    },
+                },
                 tooltip: {
                     backgroundColor: t.isDark ? "#0f172a" : "#1e293b",
                     titleColor: "#f8fafc",
@@ -439,7 +683,14 @@ function renderRegionChart(regions) {
                     borderColor: t.borderColor,
                     borderWidth: 1,
                     callbacks: {
-                        label: (ctx) => ` Revenue: ${formatCurrency(ctx.raw)}`,
+                        label: (ctx) => {
+                            const item = topRegions[ctx.dataIndex];
+                            const primary = useRevenue ? `Revenue: ${formatCurrency(ctx.raw)}` : `Transactions: ${formatNumber(ctx.raw)}`;
+                            const txNote = (useRevenue && item?.transaction_count != null)
+                                ? ` (${formatNumber(item.transaction_count)} txns)`
+                                : "";
+                            return ` ${primary}${txNote}`;
+                        },
                     },
                 },
             },
@@ -447,18 +698,35 @@ function renderRegionChart(regions) {
     });
 }
 
-function renderTrendChart(monthlyTrends = []) {
+function renderTrendChart(monthlyTrends = [], context = {}) {
     const canvas = document.getElementById("trendChartCanvas");
     if (!canvas) return;
 
-    if (trendChart) trendChart.destroy();
+    if (trendChart) {
+        trendChart.destroy();
+        trendChart = null;
+    }
 
+    const sortedTrends = Array.isArray(monthlyTrends)
+        ? [...monthlyTrends]
+            .filter(m => m && m.period !== undefined && m.period !== null)
+            .sort((a, b) => String(a.period).localeCompare(String(b.period)))
+        : [];
+
+    if (sortedTrends.length === 0 || typeof Chart === "undefined") {
+        const desc = (context.isHistoricalMode && !context.datasetAvailable)
+            ? "Monthly trend points were not persisted for this legacy analysis and the original dataset file is no longer available."
+            : "Monthly trends require a recognized Date column with at least 2 dated records.";
+        toggleChartEmptyState("trendChartCanvas", "trendChartEmpty", true, "No Monthly Trend Data", desc);
+        return;
+    }
+
+    toggleChartEmptyState("trendChartCanvas", "trendChartEmpty", false);
     const t = getDashboardChartTheme();
 
-    const hasRealTrends = Array.isArray(monthlyTrends) && monthlyTrends.length > 0;
-    const months = hasRealTrends ? monthlyTrends.map(m => m.period) : ["No Trend Data Yet"];
-    const revenues = hasRealTrends ? monthlyTrends.map(m => m.revenue || 0) : [0];
-    const profits = hasRealTrends ? monthlyTrends.map(m => m.profit || 0) : [0];
+    const months = sortedTrends.map(m => formatPeriodLabel(m.period));
+    const revenues = sortedTrends.map(m => Number(m.revenue || 0));
+    const profits = sortedTrends.map(m => Number(m.profit || 0));
 
     trendChart = new Chart(canvas, {
         type: "line",
@@ -473,6 +741,8 @@ function renderTrendChart(monthlyTrends = []) {
                     fill: true,
                     tension: 0.35,
                     borderWidth: 2.5,
+                    pointRadius: sortedTrends.length <= 24 ? 4 : 2,
+                    pointHoverRadius: 6,
                 },
                 {
                     label: "Profit",
@@ -482,17 +752,20 @@ function renderTrendChart(monthlyTrends = []) {
                     borderDash: [5, 5],
                     tension: 0.35,
                     borderWidth: 2,
+                    pointRadius: sortedTrends.length <= 24 ? 4 : 2,
+                    pointHoverRadius: 6,
                 },
             ],
         },
         options: {
             responsive: true,
             maintainAspectRatio: false,
+            interaction: { mode: "index", intersect: false },
             scales: {
                 y: {
                     beginAtZero: true,
                     ticks: {
-                        callback: (v) => `$${v >= 1000 ? (v / 1000).toFixed(0) + 'k' : v}`,
+                        callback: (v) => formatCompactAxisCurrency(v),
                         color: t.textMuted,
                     },
                     grid: { color: t.gridColor },
@@ -507,7 +780,7 @@ function renderTrendChart(monthlyTrends = []) {
                     position: "top",
                     labels: {
                         color: t.textSecondary,
-                        font: { family: "Inter" },
+                        font: { family: "Inter", size: 12 },
                     },
                 },
                 tooltip: {
@@ -517,7 +790,13 @@ function renderTrendChart(monthlyTrends = []) {
                     borderColor: t.borderColor,
                     borderWidth: 1,
                     callbacks: {
-                        label: (ctx) => ` ${ctx.dataset.label}: ${formatCurrency(ctx.raw)}`,
+                        label: (ctx) => {
+                            const point = sortedTrends[ctx.dataIndex];
+                            const growth = (ctx.datasetIndex === 0 && point?.growth_rate_pct != null)
+                                ? ` (${point.growth_rate_pct > 0 ? "+" : ""}${point.growth_rate_pct}% MoM)`
+                                : "";
+                            return ` ${ctx.dataset.label}: ${formatCurrency(ctx.raw)}${growth}`;
+                        },
                     },
                 },
             },
@@ -525,31 +804,44 @@ function renderTrendChart(monthlyTrends = []) {
     });
 }
 
-function renderOutliersTable(outliers) {
+function renderOutliersTable(outliers, context = {}) {
     const tbody = document.getElementById("outlierTableBody");
     const countBadge = document.getElementById("outlierCountBadge");
     if (!tbody) return;
 
-    if (!outliers || outliers.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="5" class="text-center text-muted py-3">No outliers detected in dataset.</td></tr>`;
+    const validOutliers = Array.isArray(outliers) ? outliers : [];
+    if (validOutliers.length === 0) {
+        const expectedCount = Number(context.expectedAnomalyCount || 0);
+        if (expectedCount > 0 && context.isHistoricalMode && !context.datasetAvailable) {
+            if (countBadge) countBadge.innerText = `${expectedCount} Flagged`;
+            tbody.innerHTML = `
+                <tr>
+                    <td colspan="5" class="text-center text-muted py-4">
+                        <i class="bi bi-info-circle me-1"></i>
+                        ${expectedCount} anomalies were flagged in the original run, but row-level details were not persisted and the original dataset file is no longer on server storage.
+                    </td>
+                </tr>`;
+            return;
+        }
+        tbody.innerHTML = `<tr><td colspan="5" class="text-center text-muted py-4">No statistical anomalies detected in dataset.</td></tr>`;
         if (countBadge) countBadge.innerText = "0 Flagged";
         return;
     }
 
-    if (countBadge) countBadge.innerText = `${outliers.length} Flagged`;
+    if (countBadge) countBadge.innerText = `${validOutliers.length} Flagged`;
 
-    tbody.innerHTML = outliers.slice(0, 5).map(o => {
+    tbody.innerHTML = validOutliers.slice(0, 10).map(o => {
         let badgeClass = "badge-warning";
         if (o.severity === "Extreme") badgeClass = "badge-danger";
         if (o.severity === "Mild") badgeClass = "badge-primary";
 
         return `
             <tr>
-                <td class="fw-semibold">#${o.row_index}</td>
-                <td><span class="badge bg-secondary-subtle text-secondary">${o.primary_metric}</span></td>
-                <td class="fw-bold">${formatCurrency(o.metric_value)}</td>
-                <td><small class="text-secondary">${o.detection_method}</small></td>
-                <td><span class="badge-custom ${badgeClass}">${o.severity}</span></td>
+                <td class="fw-semibold">#${escapeDashText(o.row_index)}</td>
+                <td><span class="badge bg-secondary-subtle text-secondary">${escapeDashText(o.primary_metric)}</span></td>
+                <td class="fw-bold">${formatAnomalyMetricValue(o.primary_metric, o.metric_value)}</td>
+                <td><small class="text-secondary">${escapeDashText(o.detection_method)}</small></td>
+                <td><span class="badge-custom ${badgeClass}">${escapeDashText(o.severity)}</span></td>
             </tr>
         `;
     }).join("");
@@ -611,11 +903,14 @@ document.addEventListener("DOMContentLoaded", () => {
 
     // Re-render charts on theme toggle
     window.addEventListener("themeChanged", () => {
+        const t = getDashboardChartTheme();
+        if (regionChart && regionChart.data?.datasets?.[0]) {
+            regionChart.data.datasets[0].backgroundColor = t.isDark ? "rgba(129, 140, 248, 0.85)" : "rgba(79, 70, 229, 0.85)";
+        }
         applyThemeToChart(categoryChart, { isDoughnut: true });
         applyThemeToChart(regionChart);
         applyThemeToChart(trendChart);
         if (trendChart && trendChart.data?.datasets?.length >= 2) {
-            const t = getDashboardChartTheme();
             trendChart.data.datasets[0].borderColor = t.isDark ? "#818cf8" : "#4f46e5";
             trendChart.data.datasets[0].backgroundColor = t.isDark ? "rgba(129, 140, 248, 0.14)" : "rgba(79, 70, 229, 0.1)";
             trendChart.data.datasets[1].borderColor = t.isDark ? "#34d399" : "#10b981";

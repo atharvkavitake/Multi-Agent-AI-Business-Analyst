@@ -223,6 +223,11 @@
                             <div class="card-body-custom">
                                 <div id="monthlyTrendChart" class="chart-container-box">
                                     <canvas id="trendChartCanvas"></canvas>
+                                    <div id="trendChartEmpty" class="chart-empty-state d-none">
+                                        <i class="bi bi-calendar-x"></i>
+                                        <div class="chart-empty-state-title">No Monthly Trend Data</div>
+                                        <div class="chart-empty-state-desc">Temporal trend visualization requires a recognized date column with dated records.</div>
+                                    </div>
                                 </div>
                             </div>
                         </div>
@@ -238,6 +243,11 @@
                             <div class="card-body-custom">
                                 <div id="categoryChartBox" class="chart-container-box">
                                     <canvas id="categoryChartCanvas"></canvas>
+                                    <div id="categoryChartEmpty" class="chart-empty-state d-none">
+                                        <i class="bi bi-pie-chart"></i>
+                                        <div class="chart-empty-state-title">No Category Breakdown</div>
+                                        <div class="chart-empty-state-desc">No categorical dimension was detected or saved for this analysis.</div>
+                                    </div>
                                 </div>
                             </div>
                         </div>
@@ -256,6 +266,11 @@
                             <div class="card-body-custom">
                                 <div id="regionChartBox" class="chart-container-box">
                                     <canvas id="regionChartCanvas"></canvas>
+                                    <div id="regionChartEmpty" class="chart-empty-state d-none">
+                                        <i class="bi bi-geo-alt"></i>
+                                        <div class="chart-empty-state-title">No Geographic Breakdown</div>
+                                        <div class="chart-empty-state-desc">No region, country, state, or city dimension was detected or saved for this analysis.</div>
+                                    </div>
                                 </div>
                             </div>
                         </div>

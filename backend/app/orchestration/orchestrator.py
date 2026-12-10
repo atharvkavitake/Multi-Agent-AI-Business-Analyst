@@ -132,7 +132,7 @@ class AgentOrchestrator:
         state.steps["trend"].status = "running"
         try:
             t0 = time.time()
-            trend_out = self.trend_agent.run(det_payload)
+            trend_out = self.trend_agent.run(det_payload, df=df)
             state.trend_result = trend_out
             state.steps["trend"] = AgentStepStatus(
                 agent_name="Trend Analysis Agent",

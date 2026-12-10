@@ -633,4 +633,165 @@ def test_historical_workflow_dataset_deletion_and_missing_results(client):
     assert orphan_res.status_code == 404
 
 
+def test_historical_charts_restoration_and_regeneration(client):
+    """
+    Verify that Monthly Trends, Category Breakdown, Regional Breakdown, and Outliers
+    are persisted in history, restored after cache clear and dataset deletion, and
+    regenerated cleanly for legacy DB rows lacking full_state.
+    """
+    import json
+    import pandas as pd
+    from backend.app.config import BASE_DIR
+    from backend.app.database import SessionLocal
+    from backend.app.models.analysis_history import AnalysisHistory
+    from backend.app.orchestration.orchestrator import _ANALYSIS_REGISTRY
+    from backend.app.services.data_service import _DATASET_REGISTRY
+
+    sample_path = BASE_DIR / "data" / "sample_sales.csv"
+    sample_bytes = sample_path.read_bytes()
+    df_sample = pd.read_csv(sample_path)
+
+    expected_rev_by_cat = df_sample.groupby("Category")["Sales"].sum().round(2).to_dict()
+    expected_rev_by_reg = df_sample.groupby("Region")["Sales"].sum().round(2).to_dict()
+    expected_months = sorted(pd.to_datetime(df_sample["Date"]).dt.to_period("M").astype(str).unique().tolist())
+
+    uid = str(uuid.uuid4())[:8]
+    reg = client.post(
+        "/api/auth/register",
+        json={"full_name": "Chart Auditor", "email": f"charts_{uid}@enterprise.com", "password": "Password123!"},
+    ).json()
+    headers = {"Authorization": f"Bearer {reg['access_token']}"}
+    user_id = reg["user"]["id"]
+
+    # 1. Upload sample_sales.csv & run analysis
+    up = client.post(
+        "/api/datasets/upload",
+        files={"file": ("sample_sales.csv", io.BytesIO(sample_bytes), "text/csv")},
+        headers=headers,
+    )
+    assert up.status_code == 201
+    dataset_id = up.json()["dataset_id"]
+
+    run = client.post(f"/api/analysis/{dataset_id}/run", headers=headers)
+    assert run.status_code == 200
+    analysis_id = run.json()["analysis_id"]
+
+    # Delete dataset file + clear registries -> verify ALL 4 dashboard visuals restore from persisted snapshot
+    assert client.delete(f"/api/datasets/{dataset_id}", headers=headers).status_code == 200
+    _ANALYSIS_REGISTRY.clear()
+    _DATASET_REGISTRY.clear()
+
+    res = client.get(f"/api/analysis/{analysis_id}/results", headers=headers)
+    assert res.status_code == 200
+    body = res.json()
+
+    det = body["deterministic_payload"]
+    trend = body["trend_result"]
+
+    assert round(det["kpis"]["total_revenue"], 2) == 76349.93
+    assert round(det["kpis"]["total_profit"], 2) == 19984.93
+    assert len(det["category_breakdown"]) == len(expected_rev_by_cat)
+    for item in det["category_breakdown"]:
+        assert round(item["revenue"], 2) == expected_rev_by_cat[item["segment"]]
+
+    assert len(det["region_breakdown"]) == len(expected_rev_by_reg)
+    for item in det["region_breakdown"]:
+        assert round(item["revenue"], 2) == expected_rev_by_reg[item["segment"]]
+
+    assert len(det["outliers"]) > 0
+    assert trend["has_temporal_data"] is True
+    assert [m["period"] for m in trend["monthly_trends"]] == expected_months
+
+    # Verify visualization_data_json saved explicit charts summary alongside full_state
+    db = SessionLocal()
+    try:
+        saved_row = db.query(AnalysisHistory).filter(AnalysisHistory.id == analysis_id).first()
+        viz_json = json.loads(saved_row.visualization_data_json)
+        assert "charts" in viz_json
+        assert len(viz_json["charts"]["monthly_trends"]) == len(expected_months)
+        assert len(viz_json["charts"]["category_breakdown"]) == len(expected_rev_by_cat)
+        assert len(viz_json["charts"]["region_breakdown"]) == len(expected_rev_by_reg)
+        assert len(viz_json["charts"]["outliers"]) > 0
+    finally:
+        db.close()
+
+    # 2. Upload dataset again and test legacy DB row (visualization_data_json == "{}") regenerates ALL charts + trends
+    up2 = client.post(
+        "/api/datasets/upload",
+        files={"file": ("legacy_sales.csv", io.BytesIO(sample_bytes), "text/csv")},
+        headers=headers,
+    )
+    assert up2.status_code == 201
+    dataset_id_2 = up2.json()["dataset_id"]
+    legacy_id = str(uuid.uuid4())
+
+    db = SessionLocal()
+    try:
+        db.add(
+            AnalysisHistory(
+                id=legacy_id,
+                user_id=user_id,
+                dataset_id=dataset_id_2,
+                analysis_title="Legacy Dashboard Snapshot",
+                dataset_name="legacy_sales.csv",
+                row_count=60,
+                column_count=13,
+                analysis_status="completed",
+                summary="Legacy summary",
+                insights_json=json.dumps({"kpi_summary": {"total_revenue": 76349.93, "total_profit": 19984.93}}),
+                recommendations_json="[]",
+                visualization_data_json="{}",
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    legacy_res = client.get(f"/api/analysis/{legacy_id}/results", headers=headers)
+    assert legacy_res.status_code == 200
+    l_body = legacy_res.json()
+    assert len(l_body["deterministic_payload"]["category_breakdown"]) == len(expected_rev_by_cat)
+    assert len(l_body["deterministic_payload"]["region_breakdown"]) == len(expected_rev_by_reg)
+    assert len(l_body["deterministic_payload"]["outliers"]) > 0
+    assert l_body["trend_result"]["has_temporal_data"] is True
+    assert [m["period"] for m in l_body["trend_result"]["monthly_trends"]] == expected_months
+
+    # 3. Legacy snapshot with "charts" only (no "full_state") & deleted dataset still restores all charts
+    charts_only_id = str(uuid.uuid4())
+    db = SessionLocal()
+    try:
+        db.add(
+            AnalysisHistory(
+                id=charts_only_id,
+                user_id=user_id,
+                dataset_id=None,
+                analysis_title="Charts-Only Legacy Snapshot",
+                dataset_name="expired_sales.csv",
+                row_count=60,
+                column_count=13,
+                analysis_status="completed",
+                summary="Charts snapshot",
+                insights_json=json.dumps({
+                    "kpi_summary": {"total_revenue": 76349.93, "total_profit": 19984.93, "total_transactions": 60},
+                    "anomalies_count": len(det["outliers"]),
+                }),
+                recommendations_json="[]",
+                visualization_data_json=json.dumps({"charts": viz_json["charts"]}),
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    charts_res = client.get(f"/api/analysis/{charts_only_id}/results", headers=headers)
+    assert charts_res.status_code == 200
+    c_body = charts_res.json()
+    assert len(c_body["deterministic_payload"]["category_breakdown"]) == len(expected_rev_by_cat)
+    assert len(c_body["deterministic_payload"]["region_breakdown"]) == len(expected_rev_by_reg)
+    assert len(c_body["deterministic_payload"]["outliers"]) > 0
+    assert c_body["trend_result"]["has_temporal_data"] is True
+    assert [m["period"] for m in c_body["trend_result"]["monthly_trends"]] == expected_months
+
+
+
 

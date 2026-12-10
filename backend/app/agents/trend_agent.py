@@ -26,12 +26,17 @@ class TrendAnalysisAgent(BaseAgent):
     def __init__(self):
         super().__init__(agent_name="Trend Analysis Agent")
 
-    def run(self, payload: DeterministicAnalysisPayload, **kwargs) -> TrendAgentResult:
+    def run(
+        self,
+        payload: DeterministicAnalysisPayload,
+        df: Optional[pd.DataFrame] = None,
+        **kwargs,
+    ) -> TrendAgentResult:
         start_time = time.time()
         logger.info(f"[{self.agent_name}] Computing temporal patterns for '{payload.dataset_name}'...")
 
         # Compute deterministic trend facts first
-        trend_facts = self._calculate_deterministic_trends(payload)
+        trend_facts = self._calculate_deterministic_trends(payload, df=df)
 
         if not trend_facts["has_temporal_data"]:
             meta = self.create_meta(start_time, model_used="deterministic-rule-engine", fallback=True)
@@ -89,7 +94,11 @@ class TrendAnalysisAgent(BaseAgent):
 
         return self.generate_fallback(payload, start_time=start_time, trend_facts=trend_facts)
 
-    def _calculate_deterministic_trends(self, payload: DeterministicAnalysisPayload) -> Dict[str, Any]:
+    def _calculate_deterministic_trends(
+        self,
+        payload: DeterministicAnalysisPayload,
+        df: Optional[pd.DataFrame] = None,
+    ) -> Dict[str, Any]:
         """Compute monthly aggregates, growth rates, and linear regression trajectory."""
         date_col = payload.column_mapping.date_col
         rev_col = payload.column_mapping.revenue_col
@@ -98,10 +107,11 @@ class TrendAnalysisAgent(BaseAgent):
         if not date_col:
             return {"has_temporal_data": False}
 
-        try:
-            df = DataService.get_dataset_dataframe(payload.dataset_id)
-        except Exception:
-            return {"has_temporal_data": False}
+        if df is None:
+            try:
+                df = DataService.get_dataset_dataframe(payload.dataset_id)
+            except Exception:
+                return {"has_temporal_data": False}
 
         if date_col not in df.columns:
             return {"has_temporal_data": False}
@@ -110,7 +120,7 @@ class TrendAnalysisAgent(BaseAgent):
         parsed_dates = pd.to_datetime(df[date_col], errors="coerce", format="mixed")
         valid_mask = parsed_dates.notna()
 
-        if valid_mask.sum() < 3:
+        if valid_mask.sum() < 2:
             return {"has_temporal_data": False}
 
         df_time = df.loc[valid_mask].copy()
@@ -207,7 +217,7 @@ class TrendAnalysisAgent(BaseAgent):
         return TrendAgentResult(
             meta=meta,
             temporal_coverage=facts.get("coverage", "Historical date range"),
-            has_temporal_data=True,
+            has_temporal_data=facts.get("has_temporal_data", False),
             overall_trajectory=facts.get("trajectory", "Stable"),
             trajectory_slope=facts.get("slope"),
             monthly_trends=facts.get("points", []),

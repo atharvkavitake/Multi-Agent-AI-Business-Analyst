@@ -171,6 +171,10 @@ const API = {
         return this.request(`/api/datasets/${datasetId}/profile`);
     },
 
+    async getDatasetVisualizations(datasetId) {
+        return this.request(`/api/datasets/${datasetId}/visualizations`);
+    },
+
     async deleteDataset(datasetId) {
         return this.request(`/api/datasets/${datasetId}`, {
             method: "DELETE",
